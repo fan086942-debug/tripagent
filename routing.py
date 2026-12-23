@@ -1,0 +1,72 @@
+"""One OSRM driving table per local planning request, in WGS84 coordinates."""
+from functools import lru_cache
+from http.client import HTTPException
+import math
+import os
+from threading import Lock
+import time
+from urllib.error import HTTPError
+
+from places import Place, fetch_json
+
+_lock = Lock()
+_next_request = 0.0
+_default = "https://router.project-osrm.org"
+
+
+@lru_cache(maxsize=32)
+def _table(endpoint, coordinates, hour):
+    global _next_request
+    wait = _next_request - time.monotonic()
+    if wait > 1.1:
+        return None
+    if wait > 0:
+        time.sleep(wait)
+    _next_request = time.monotonic() + 1.05
+    try:
+        return fetch_json(f"{endpoint}/table/v1/driving/{coordinates}?generate_hints=false", timeout=6)
+    except HTTPError as exc:
+        if exc.code == 429:
+            delay = exc.headers.get("Retry-After", "") if exc.headers else ""
+            _next_request = time.monotonic() + max(60, int(delay) if delay.isdigit() else 60)
+        raise
+
+
+def road_matrix(points: list[Place]) -> dict[tuple[str, str], int]:
+    """Input order sets priority. Missing pairs should use the planner's fallback."""
+    endpoint = os.getenv("TRIPAGENT_OSRM_URL", _default).rstrip("/")
+    if not endpoint:
+        return {}
+    coordinates = {}
+    for point in points:
+        lon, lat = point.longitude, point.latitude
+        if lon is None or lat is None or not (-180 <= lon <= 180 and -90 <= lat <= 90):
+            continue
+        coordinates.setdefault(point.id, f"{lon:.5f},{lat:.5f}")
+        if len(coordinates) == 12:
+            break
+    if len(coordinates) < 2:
+        return {}
+
+    try:
+        with _lock:
+            data = _table(endpoint, ";".join(coordinates.values()), int(time.monotonic() // 3600))
+        if not data or data["code"] != "Ok":
+            return {}
+        sources, targets, times = data["sources"], data["destinations"], data["durations"]
+        size = len(coordinates)
+        if any(len(row) != size for row in [sources, targets, times, *times]):
+            return {}
+        result = {}
+        for i, start in enumerate(coordinates):
+            for j, end in enumerate(coordinates):
+                seconds = times[i][j]
+                if i == j or not seconds or seconds < 0 or not math.isfinite(seconds):
+                    continue
+                if not (sources[i] and targets[j] and 0 <= sources[i]["distance"] <= 500
+                        and 0 <= targets[j]["distance"] <= 500):
+                    continue
+                result[start, end] = math.ceil(seconds / 60)
+        return result
+    except (OSError, HTTPException, ValueError, KeyError, TypeError, IndexError, OverflowError):
+        return {}
