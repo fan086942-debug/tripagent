@@ -35,7 +35,7 @@ h1 { font:600 clamp(1.9rem,3.2vw,3.1rem)/1.3 var(--serif); letter-spacing:-.05em
 h2 { font:600 1.45rem/1.35 var(--serif) }
 h3 { font-size:1rem }
 p { color:var(--muted); margin:14px 0 26px }
-small { display:block; font-size:.84rem; color:var(--muted) }
+small { display:block; font-size:.875rem; color:var(--muted) }
 .journey {
   display:grid;
   min-height:100svh;
@@ -46,7 +46,7 @@ small { display:block; font-size:.84rem; color:var(--muted) }
 }
 nav,.brand,.headline,.status,.actions,.manual,.adjust div { display:flex; align-items:center; gap:10px }
 nav { grid-area:nav; width:min(91%,1480px); margin:auto; min-height:92px; gap:22px }
-nav button,.back,.actions,.textlink { font-size:.9rem }
+nav button,.back,.actions,.textlink { font-size:.875rem }
 .brand { margin-right:auto; font:600 1.8rem/1 Georgia,serif; letter-spacing:-1.4px; gap:7px }
 .brand svg { width:29px; height:29px; color:var(--accent) }
 .brand:hover svg { transform:rotate(35deg) }
@@ -66,28 +66,28 @@ fieldset { padding:0; margin:0; border:0; min-width:0 }
 .actions,.headline { justify-content:space-between; flex-wrap:wrap }
 .actions { margin-top:28px }
 .composer .actions { margin-top:12px }
-.primary,.secondary { padding:11px 20px; min-height:46px; border-radius:7px; font-size:.94rem; font-weight:550; white-space:nowrap }
+.primary,.secondary { padding:11px 20px; min-height:46px; border-radius:7px; font-size:.9375rem; font-weight:550; white-space:nowrap }
 .primary { color:white; background:var(--teal) }
 .primary:disabled { background:#516762; opacity:1; color:white }
 .primary:hover:not(:disabled) { background:#16342f; color:white }
 .primary:hover:not(:disabled) svg,.suggestions button:hover svg { transform:translateX(3px) }
 .secondary { border:1px solid #bec5be }
 .textlink { color:var(--accent); text-decoration:underline; text-decoration-thickness:1px; text-underline-offset:5px }
-label { display:block; font-size:.88rem; font-weight:550; margin:15px 0 8px }
+label { display:block; font-size:.875rem; font-weight:550; margin:15px 0 8px }
 input { width:100%; background:#fffefa; border:1px solid #cdcfc6; border-radius:6px; padding:10px 12px; display:block; margin-top:6px; font-size:1rem; font-weight:400; min-width:0 }
 .fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:14px }
 .fields label { min-width:0; margin:6px 0 }
 .tags,.pace { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:12px 0 24px }
-.tags button,.pace button,.versions button { padding:8px 15px; border:1px solid #cbcfc4; border-radius:6px; font-size:.9rem }
+.tags button,.pace button,.versions button { padding:8px 15px; border:1px solid #cbcfc4; border-radius:6px; font-size:.875rem }
 .tags [aria-pressed=true],.pace [aria-pressed=true],.versions [aria-pressed=true] { background:var(--teal); color:white; border-color:var(--teal) }
 .pace { margin-bottom:8px }
 .pace button { flex:1 }
-.hint { margin:8px 0; font-size:.88rem; overflow-wrap:anywhere }
+.hint { margin:8px 0; font-size:.875rem; overflow-wrap:anywhere }
 .advice { padding-left:18px; border-left:2px solid var(--accent); margin:24px 0 34px; line-height:1.9 }
 .suggestions { border-top:1px solid var(--line) }
 .suggestions button { text-align:left; justify-content:space-between; width:100%; border-bottom:1px solid var(--line); padding:16px 0; gap:18px; animation:reveal .24s ease-out }
 .suggestions strong { font:600 1.32rem var(--serif) }
-.suggestions small { margin-top:6px; font-size:.91rem }
+.suggestions small { margin-top:6px; font-size:.9375rem }
 .manual { margin-top:24px }
 .suggestions.match-list { max-height:48svh;overflow:auto;overscroll-behavior:contain;margin:18px 0 }
 .manual input { margin:0 }
@@ -97,35 +97,35 @@ input { width:100%; background:#fffefa; border:1px solid #cdcfc6; border-radius:
 .adjust input { margin:0 }
 
 
-.status,.notice,.budget,.diff { padding:14px; border-radius:9px; background:#edf5f2; margin-bottom:17px; font-size:.88rem }
+.status,.notice,.budget,.diff { padding:14px; border-radius:9px; background:#edf5f2; margin-bottom:17px; font-size:.875rem }
 .status button,.notice button { text-decoration:underline; margin-left:auto }
 .spin { width:16px; height:16px; border-radius:50%; border:2px solid #bad9cf; border-top-color:#11665f; animation:spin .8s linear infinite }
 .bad { background:#fff0e5; color:#833e1d }
 .headline h2,.place,.history,dialog { overflow-wrap:anywhere }
 .headline button { flex:none }
 .versions,.tabs { display:flex; gap:9px; margin-top:14px; overflow:auto }
-.versions button,.tabs button { white-space:nowrap; font-size:.82rem }
+.versions button,.tabs button { white-space:nowrap; font-size:.875rem }
 .budget { margin:20px 0 14px; color:#375b56 }
 .budget strong { font-size:1.03rem; color:var(--teal) }
 .budget small { margin-top:5px }
 .diff { background:#fff4de }
 .tabs { border-bottom:1px solid var(--line) }
-.tabs button { border-bottom:3px solid transparent; padding:10px 14px; font-size:.94rem }
+.tabs button { border-bottom:3px solid transparent; padding:10px 14px; font-size:.9375rem }
 .tabs [aria-pressed=true] { color:var(--teal); border-color:var(--teal); font-weight:600 }
 .timeline { animation:reveal .3s ease-out }
 .day-route { font:600 1.2rem/1.65 var(--serif); margin-bottom:18px; overflow-wrap:anywhere }
-.visit-notes,.subvisit { margin:0 0 12px 63px; font-size:.93rem; line-height:1.8 }
+.visit-notes,.subvisit { margin:0 0 12px 63px; font-size:.9375rem; line-height:1.8 }
 .visit-notes small { margin:6px 0 }
-.visit-notes a,.meal-stop a { color:var(--teal); font-size:.84rem; text-underline-offset:4px; display:inline-flex; align-items:center; gap:5px; margin-right:14px }
+.visit-notes a,.meal-stop a { color:var(--teal); font-size:.875rem; text-underline-offset:4px; display:inline-flex; align-items:center; gap:5px; margin-right:14px }
 .visit-notes svg,.meal-stop svg { width:15px; height:15px }
 .subvisit { border-left:2px solid #b3c5bc; padding-left:16px; margin-top:12px }
-.meal-stop { background:#f0ece1; padding:16px 20px; border-radius:14px; font-size:.94rem; margin:12px 0; overflow-wrap:anywhere }
+.meal-stop { background:#f0ece1; padding:16px 20px; border-radius:14px; font-size:.9375rem; margin:12px 0; overflow-wrap:anywhere }
 .meal-stop strong { display:block; margin:5px 0 }
 .meal-stop small { margin:6px 0 }
-.meal-title,.transfer-note { color:#825334; font-size:.86rem; display:flex; align-items:center; gap:7px; font-variant-numeric:tabular-nums }
+.meal-title,.transfer-note { color:#825334; font-size:.875rem; display:flex; align-items:center; gap:7px; font-variant-numeric:tabular-nums }
 .transfer-note { margin:0 0 12px 63px }
 .extra-stop { margin:12px 0; border-left:2px solid #91afa5; padding-left:14px }
-.credits { margin:26px 0 10px; font-size:.76rem }
+.credits { margin:26px 0 10px; font-size:.8125rem }
 .credits a { color:inherit }
 .stop { display:flex; align-items:center; gap:13px }
 .stop time { color:var(--teal); font-weight:650; font-variant-numeric:tabular-nums }
@@ -133,12 +133,12 @@ input { width:100%; background:#fffefa; border:1px solid #cdcfc6; border-radius:
 .place:hover,.history:hover { background:#f2f7f5; border-radius:7px }
 .lock,.more { padding:8px; color:var(--muted); border-radius:50% }
 .lock:hover,.locked { color:var(--teal); background:#def1eb }
-.leg { position:relative; margin:4px 0 4px 21px; border-left:1px dashed #9bb2aa; padding:7px 0 7px 49px; color:var(--muted); font-size:.81rem }
+.leg { position:relative; margin:4px 0 4px 21px; border-left:1px dashed #9bb2aa; padding:7px 0 7px 49px; color:var(--muted); font-size:.8125rem }
 .leg:hover { color:var(--teal); text-decoration:underline }
 .leg svg { width:13px }
 .adjust { border-top:1px solid var(--line); margin-top:18px; padding-top:18px }
 .adjust div { margin-top:11px }
-.outbound,.nearby { margin:14px 0; line-height:1.9; font-size:.94rem }
+.outbound,.nearby { margin:14px 0; line-height:1.9; font-size:.9375rem }
 .nearby summary { cursor:pointer; font-weight:600; padding:12px 0 }
 .nearby .trip-row { margin-top:10px; padding-top:10px; justify-content:space-between }
 .nearby button { flex:none }
@@ -165,14 +165,14 @@ dialog a { color:var(--teal) }
 @media(max-width:760px) {
   .journey { display:flex; flex-direction:column; min-height:100svh }
   nav { width:90%; min-height:70px; gap:13px; margin:0 auto }
-  nav button { font-size:.83rem; gap:4px }
+  nav button { font-size:.875rem; gap:4px }
   .brand { font-size:1.45rem }
   .brand svg { width:24px; height:24px }
   main,.route main,.landing main { width:min(89%,560px); margin:0 auto; padding:8px 0 36px }
   .landing main { padding:clamp(38px,14svh,150px) 0 36px }
   .landing h1 { font-size:clamp(1.77rem,8.1vw,2.75rem); letter-spacing:-.06em }
   h1 { font-size:1.8rem }
-  p { margin:12px 0 23px; font-size:.94rem }
+  p { margin:12px 0 23px; font-size:.9375rem }
   .composer { padding:16px }
   .composer textarea { font-size:1rem }
   .primary,.secondary { padding:10px 14px }
@@ -189,7 +189,7 @@ dialog a { color:var(--teal) }
   .brand { font-size:1.25rem }
   .actions { gap:6px }
   .composer { padding:12px }
-  .primary,.secondary { padding-inline:10px; font-size:.86rem }
+  .primary,.secondary { padding-inline:10px; font-size:.875rem }
   .fields { grid-template-columns:minmax(0,1fr) }
   .tags button { padding-inline:10px }
 }

@@ -8,7 +8,8 @@ import os
 import re
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
-from boundaries import within_area
+from boundaries import within_area, province_at
+import amap_service
 
 OSM_SOURCE = "© OpenStreetMap contributors"
 OSM_URL = "https://www.openstreetmap.org/copyright"
@@ -45,12 +46,29 @@ def fetch_json(url, data=None, timeout=12):
 
 @hourly_cache(maxsize=32)
 def find_city(destination, country=""):
-    names = [destination]
-    if re.fullmatch(r"[一-鿿]{2,}", destination):
-        names.append(destination[:-1] if destination.endswith("市") else destination + "市")
+    from matching import PREFECTURES, split_region, namesakes
+    province, term = split_region(destination)
+    parent = ""
+    choices = namesakes(destination)
+    if len(choices)==1:
+        choice = choices[0]
+        inferred, _, parent = choice["area"].partition(" · ")
+        # For a city supplied without a province, permit a missing admin1,
+        # but reject an explicit conflicting province. Qualified choices stay strict.
+        if destination != choice["label"] or not destination.endswith("市"):
+            province = inferred
+        term = choice["label"]
+    district = term.endswith("区") and len(term)>=3 and not term.endswith(("地区","自治区","特区"))
+    names = [term]
+    if district:
+        names.append(term[:-1])
+    elif re.fullmatch(r"[一-鿿]{2,}", term):
+        short = term.removesuffix("市")
+        names = [short+"市",short] if short in PREFECTURES or term.endswith("市") else [short, short+"市"]
     fallback = None
+    best = ()
     for name in names:
-        query = urlencode({"name": name, "count": 25 if country else 6, "language": "zh", "format": "json"})
+        query = urlencode({"name": name, "count": 25 if country or province else 6, "language": "zh", "format": "json"})
         try:
             matches = fetch_json("https://geocoding-api.open-meteo.com/v1/search?" + query, timeout=7).get("results", [])
         except OSError:
@@ -62,22 +80,56 @@ def find_city(destination, country=""):
                 continue
             if country and country.casefold() not in (row.get("country", "").casefold(), row.get("country_code", "").casefold()):
                 continue
-            # A township seat (PPLA4) can be the first hit for a city without 市.
-            # Check the full city spelling before accepting such a namesake.
-            if len(names) == 1 or (row["name"] in names and
-                    (row["feature_code"] in ("PPLA", "PPLA2", "PPLA3", "PPLC") or
-                     (row.get("population") or 0) >= 50000)):
+            if province and (not row.get("admin1","").startswith(province) or row.get("country_code","CN")!="CN"):
+                continue
+            if len(choices)==1 and not province and row.get("admin1") and not row["admin1"].startswith(inferred):
+                continue
+            if parent and (row.get("admin2") or "").removesuffix("市") != parent.removesuffix("市"):
+                continue
+            if len(names) == 1:
                 return row
-            if row["name"] in names and (not fallback or fallback["name"] not in names):
-                fallback = row
             if row["name"] == "吐鲁番县" and "吐鲁番" in names:
                 return {**row, "name": "吐鲁番"}
-            fallback = fallback or row
+            # A district seat may appear before a prefecture. An explicit 区
+            # must never silently resolve to the namesake prefecture.
+            code = row["feature_code"]
+            if district:
+                if row["name"] == term or (row["name"] == term[:-1] and code=="PPLA3"):
+                    return dict(row,name=term,locality_level="区",parent=row.get("admin2"))
+                continue
+            if province and row["name"] not in names:
+                continue
+            population = row.get("population") or 0
+            city = code in ("PPLA","PPLA2","PPLC") or (code=="PPL" and population>=50000)
+            score = (row["name"] in names,city,code=="PPLA3",population,row["name"].endswith("市"))
+            if score > best:
+                fallback,best = row,score
+        if best and best[0] and best[1]:
+            return fallback
     if fallback:
         return fallback
+    # Some GeoNames entries have only a Latin name, e.g. Jingdezhen.
+    short = term.removesuffix("市")
+    if short in PREFECTURES and country.casefold() in ("","cn","china","中国","中国大陆"):
+        from pypinyin import lazy_pinyin
+        spelling = "".join(lazy_pinyin(short))
+        query = urlencode(dict(name=spelling, language="zh", count=20, countryCode="CN"))
+        rows = fetch_json("https://geocoding-api.open-meteo.com/v1/search?"+query,timeout=6).get("results",[])
+        hits = []
+        for row in rows:
+            if row.get("country_code")!="CN" or row.get("feature_code") not in ("PPLA2","PPLA","PPLC"):
+                continue
+            if row.get("name","").casefold() not in (short,short+"市",spelling):
+                continue
+            area = province_at(row.get("latitude"),row.get("longitude"))
+            if not area or (province and area!=province) or not row.get("admin1","").startswith(area):
+                continue
+            hits.append(row)
+        if len(hits)==1:
+            return dict(hits[0],name=short)
     if country:
         raise ValueError("未找到与指定国家匹配的城市。也可输入两字母国家代码，例如 Paris, FR。")
-    raise ValueError("未找到这个城市。可以尝试「城市, 国家」或使用当地城市拼写。")
+    raise ValueError(f"未能定位「{destination}」，请核对地名或补充所在省市。")
 
 
 NATURE_PATTERNS = (
@@ -88,6 +140,10 @@ NATURE_PATTERNS = (
     ("自然保护区", r"自然保[护護][区區]"), ("景区", r"[风風]景[区區]|景[区區]"),
     ("公园", r"公[园園]|花[园園]|植物[园園]"),
 )
+
+
+def infrastructure(name):
+    return name in {"广场","景区","公园","风景区","绿地","观景点"} or bool(re.search("排涝站|排灌站|蓄水池|污水处理|排污站|泵站|变电站|垃圾中转|垃圾填埋", name))
 
 
 def landmark_kind(name: str) -> str:
@@ -229,7 +285,26 @@ def nearby(latitude, longitude):
 def destination_location(destination):
     from localities import is_locality, resolve_locality
     city_name, _, country = destination.replace("，", ",").partition(",")
-    if is_locality(destination):
+    from matching import namesakes, PREFECTURES, split_region
+    from localities import administrative_location
+    located = amap_service.geocode(city_name.strip(), country.strip())
+    if located:
+        return located
+    options = namesakes(destination)
+    choice = options[0] if len(options)==1 else None
+    if choice and choice["label"].endswith(("区","县")):
+        province, _, parent = choice["area"].partition(" · ")
+        city = None
+        if choice["label"].endswith("区"):
+            try:
+                city = find_city(choice["name"], country.strip())
+            except (ValueError, OSError):
+                pass
+        if not city:
+            city = administrative_location(province, parent, choice["label"])
+        if not city:
+            raise ValueError("暂未核实所选区县的地图位置，请换用所在城市或稍后重试。")
+    elif is_locality(destination) and split_region(destination)[1] not in PREFECTURES:
         city = resolve_locality(destination)
         if not city:
             raise ValueError("无法唯一确定这个地点，请补充所在省、市或县，再选择对应的乡镇或村庄。")
@@ -244,6 +319,19 @@ def destination_location(destination):
 
 def online_destination(destination):
     city = destination_location(destination)
+    rows = amap_service.search(city,(city["latitude"],city["longitude"]),"sights")
+    if rows:
+        from visits import _visitor_type
+        places=[]
+        for row in rows:
+            kind=_visitor_type(row)
+            if kind:
+                places.append(Place(row["id"],row["name"],*kind,row["latitude"],row["longitude"],
+                                    75,None,(),None,row["source"],row["source_url"],None))
+        if len(places)>=6:
+            return city,tuple(places)
+        known={p.name for p in places}
+        return city,tuple(places)+tuple(p for p in nearby(city["latitude"],city["longitude"]) if p.name not in known)
     return city, nearby(city["latitude"], city["longitude"])
 
 

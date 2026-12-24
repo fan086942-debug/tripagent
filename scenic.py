@@ -5,8 +5,9 @@ from dataclasses import replace
 from pathlib import Path
 
 from map_search import regional_search, search_places
-from places import Place, landmark_kind
+from places import Place, landmark_kind, infrastructure
 from routing import road_matrix
+import amap_service
 from boundaries import within_area
 from mobility import outing_transport
 from photography import subject
@@ -33,7 +34,9 @@ def discover(city, places, trip):
         if name in known or any(row["name"] == name for row in rows):
             continue
         try:
-            matches = search_places(name)
+            matches = amap_service.search(city,(city["latitude"],city["longitude"]),"sights",name)
+            if not any(row["name"]==name for row in matches):
+                matches = search_places(name)
         except (ValueError, OSError):
             continue
         exact = [row for row in matches if row["name"] == name and within_area(city, row["latitude"], row["longitude"],
@@ -43,7 +46,7 @@ def discover(city, places, trip):
     candidates = {}
     for row in rows:
         name = row["name"]
-        if name in candidates or name in known or any(s in name for s in trip.avoid):
+        if infrastructure(name) or name in candidates or name in known or any(s in name for s in trip.avoid):
             continue
         if not within_area(city, row["latitude"], row["longitude"], country=row.get("country_code"),
                            province=row.get("province")):
@@ -81,6 +84,8 @@ def discover(city, places, trip):
                 local.append(replace(point, minutes=55, category="观景台" if row.get("tourism")=="viewpoint" else point.category))
             continue
         travel = outing_transport(trip, row["km"], out, back, routed)
+        if routed and getattr(routes,"provider",None):
+            travel["transport_note"]=travel["transport_note"].replace("OSRM",routes.provider)
         # Expand the radius only where the two road directions are available.
         # A short outbound drive alone cannot justify an exhausting return.
         limit = 110 if trip.pace == "慢游" else (180 if routed else 150)

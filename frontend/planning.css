@@ -1,6 +1,6 @@
 .try-line,.wayfinding,.wayfinding ol,.wayfinding li,.vista,.location span,.caption a { display:flex; align-items:center }
 .try-line { gap:8px; border-bottom:1px solid #2449431a; justify-content:space-between }
-.try-line button { font-size:.84rem; color:#516964; text-align:left }
+.try-line button { font-size:.875rem; color:#516964; text-align:left }
 .try-line button:hover { color:var(--accent) }
 .try-line button:last-child { min-width:44px }
 .planning .back,.planning .wayfinding ol { color:#384e4d }
@@ -26,7 +26,7 @@
 .planning h1 { font-size:clamp(1.32rem,4vw,1.75rem); letter-spacing:0 }
 .wayfinding { justify-content:space-between; margin:0 3px 12px }
 .wayfinding .back { margin:0 }
-.wayfinding ol { margin:0; padding:0; color:#686f6a; font-size:.83rem }
+.wayfinding ol { margin:0; padding:0; color:#686f6a; font-size:.875rem }
 .wayfinding li+li::before { content:""; width:clamp(14px,4vw,42px); height:1px; margin:0 9px; background:#ced1c8 }
 .wayfinding li[aria-current] { color:var(--accent); font-weight:700 }
 .wayfinding li.passed { color:var(--teal) }
@@ -36,31 +36,31 @@
 .vista img { animation:reveal-view .22s ease-out }
 .vista:has(img)::after { content:""; z-index:-1; background:linear-gradient(0deg,#061b22c9,transparent 78%) }
 .location { min-width:0; overflow-wrap:anywhere }
-.location a { display:inline-flex; align-items:center; gap:4px; color:white; font-size:.86rem; text-decoration:none; min-height:32px }
+.location a { display:inline-flex; align-items:center; gap:4px; color:white; font-size:.875rem; text-decoration:none; min-height:32px }
 .location a:hover { text-decoration:underline }
 .location a svg:last-child { width:13px }
-.location span { gap:5px; font-size:.86rem }
+.location span { gap:5px; font-size:.875rem }
 .location strong { display:block; font:600 clamp(1.8rem,5vw,2.45rem)/1.25 var(--serif); margin-top:5px }
-.switch-city { font-size:.85rem; color:white; border-radius:24px; background:#10282d66; padding:6px 14px; border:1px solid #ffffff75 }
+.switch-city { font-size:.875rem; color:white; border-radius:24px; background:#10282d66; padding:6px 14px; border:1px solid #ffffff75 }
 .switch-city:hover { color:white; background:#10282db8 }
-.caption { min-height:38px; font-size:.73rem; padding:4px 0; color:var(--muted); overflow-wrap:anywhere; text-align:right }
+.caption { min-height:38px; font-size:.8125rem; padding:4px 0; color:var(--muted); overflow-wrap:anywhere; text-align:right }
 .caption a { justify-content:flex-end; gap:4px; color:inherit; text-decoration:none }
 .caption svg { width:13px }
 .interests { margin:18px 0 12px; gap:6px }
 .interests button { flex:1; padding:8px 5px; gap:5px; border-radius:10px; white-space:nowrap }
-.planning .advice { margin:12px 0 22px; padding:0; font-size:.93rem; line-height:1.7; border:0 }
+.planning .advice { margin:12px 0 22px; padding:0; font-size:.9375rem; line-height:1.7; border:0 }
 .planning .pace { gap:0; background:#2449430d; border-radius:12px; padding:4px }
 .planning .pace button { border:0; border-radius:9px }
 .planning .actions { margin-top:18px; flex-wrap:wrap }
 .planning .actions .primary { margin-left:auto; min-width:148px }
-.planning .actions small { font-size:.78rem }
-.planning .recap { margin:5px 0 12px; font-size:.9rem }
+.planning .actions small { font-size:.8125rem }
+.planning .recap { margin:5px 0 12px; font-size:.875rem }
 .planning .essentials { margin-bottom:16px }
 .planning details { border-top:1px solid #284a4029 }
 .planning details:last-of-type { border-bottom:1px solid #284a4029 }
 .planning .pace + .hint { margin-bottom:22px }
 .planning details[open] { padding-bottom:14px }
-.planning summary { display:flex; align-items:center; min-height:54px; gap:8px; list-style:none; cursor:pointer; font-size:.94rem; font-weight:550 }
+.planning summary { display:flex; align-items:center; min-height:54px; gap:8px; list-style:none; cursor:pointer; font-size:.9375rem; font-weight:550 }
 .planning summary::-webkit-details-marker { display:none }
 .planning summary small { margin-left:auto; text-align:right; font-weight:400 }
 .planning summary svg { transition:transform .2s }
@@ -75,7 +75,7 @@
   .planning nav { min-height:62px }
   .vista { padding:16px; min-height:165px }
   .vista.compact { min-height:105px }
-  .interests button { flex-direction:column; padding:8px 2px; font-size:.84rem; gap:2px }
+  .interests button { flex-direction:column; padding:8px 2px; font-size:.875rem; gap:2px }
   .planning .actions { margin-top:16px }
   .planning .actions .primary { width:100% }
   .planning .actions small br { display:none }
@@ -83,6 +83,6 @@
   .planning .fields input { padding-inline:9px }
   .planning .wayfinding li+li::before { width:16px; margin:0 6px }
   .planning .interests button { padding-inline:2px }
-  .switch-city { font-size:.8rem; padding:4px 10px }
-  .planning .advice { font-size:.88rem }
+  .switch-city { font-size:.8125rem; padding:4px 10px }
+  .planning .advice { font-size:.875rem }
 }

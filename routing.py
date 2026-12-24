@@ -1,4 +1,4 @@
-"""One OSRM driving table per local planning request, in WGS84 coordinates."""
+"""Prefer AMap driving times on the mainland, then the configured OSRM table."""
 from functools import lru_cache
 from http.client import HTTPException
 import math
@@ -8,6 +8,7 @@ import time
 from urllib.error import HTTPError
 
 from places import Place, fetch_json
+import amap_service
 
 _lock = Lock()
 _next_request = 0.0
@@ -34,6 +35,9 @@ def _table(endpoint, coordinates, hour):
 
 def road_matrix(points: list[Place]) -> dict[tuple[str, str], int]:
     """Input order sets priority. Missing pairs should use the planner's fallback."""
+    times = amap_service.driving(points[:12])
+    if times:
+        return times
     endpoint = os.getenv("TRIPAGENT_OSRM_URL", _default).rstrip("/")
     if not endpoint:
         return {}

@@ -214,5 +214,41 @@
     "source": "维基百科 · 景点坐标，非游览入口",
     "source_url": "https://zh.wikipedia.org/?curid=82827",
     "kind": "湖泊"
+  },
+  {
+    "name": "三清山",
+    "province": "江西",
+    "latitude": 28.91583333,
+    "longitude": 118.06444444,
+    "source": "维基百科 · 景点坐标，非游览入口",
+    "source_url": "https://zh.wikipedia.org/?curid=217134",
+    "kind": "山峰"
+  },
+  {
+    "name": "上饶灵山",
+    "province": "江西",
+    "latitude": 28.59166667,
+    "longitude": 117.8325,
+    "source": "维基百科 · 景点坐标，非游览入口",
+    "source_url": "https://zh.wikipedia.org/?curid=1057960",
+    "kind": "山峰"
+  },
+  {
+    "name": "龟峰风景名胜区",
+    "province": "江西",
+    "latitude": 28.31666667,
+    "longitude": 117.4,
+    "source": "维基百科 · 景点坐标，非游览入口",
+    "source_url": "https://zh.wikipedia.org/?curid=819278",
+    "kind": "山峰"
+  },
+  {
+    "name": "瑶里镇",
+    "province": "江西",
+    "latitude": 29.5477,
+    "longitude": 117.57752,
+    "source": "维基百科 · 景点坐标，非游览入口",
+    "source_url": "https://zh.wikipedia.org/?curid=1097860",
+    "kind": "山水古镇"
   }
 ]

@@ -7,6 +7,8 @@ export function regionOf(text:string) {
   return Object.hasOwn(cities,name) ? name : ''
 }
 const routes:Record<string,string>={
+  '重庆':'沿山城步道走街串巷，傍晚到江边看夜景。坡道和台阶较多。',
+  '乐山':'以大佛和江景为主，留半天沿老街尝当地小吃。',
   '乌鲁木齐':'先逛新疆维吾尔自治区博物馆，再去大巴扎尝当地小吃。',
   '喀什':'走进喀什古城，在老茶馆歇脚，沿街看看手工艺作坊。',
   '吐鲁番':'从坎儿井认识绿洲，再去交河故城看遗址。'
@@ -37,6 +39,9 @@ export function recommend(text:string, themes:string[]) {
 
 export function cityFrom(text:string, parsed?:string) {
   const clean=text.trim().replace(/(?:[一二两三四五六七八九十0-9]+\s*(?:天|日游|周(?!末)|个?星期)|半个?月)/g,' ').trim()
+  // Keep explicit administrative qualifiers before matching a city substring.
+  const specific=(parsed || clean).match(/^(?:[一二两三四五六七八九十0-9]+个?人)?(?:周末)?(?:想去|去)?([一-鿿]{2,30}?(?:区|县|市))(?=玩|游|旅|[，,。 ]|$)/)
+  if(specific) return specific[1]
   const village=(parsed || clean).match(/^(?:[一二两三四五六七八九十0-9]+个?人)?(?:周末)?(?:想去|去)?([一-鿿]{1,45}(?:镇|乡|寨|村|街道|县))(?=玩|游|旅|[，,。 ]|$)/)
   if(village) return village[1]
   const cityWithActivity=clean.match(/^(?:[一二两三四五六七八九十0-9]+个?人)?(?:周末)?(?:想去|去)?([一-鿿]{2,7}?)[，, ]*想?看(?:雪山|湖|瀑布|峡谷|草原|冰川)/)
@@ -44,7 +49,7 @@ export function cityFrom(text:string, parsed?:string) {
   const region=Object.keys(cities).find(name=>clean.includes(name) && !clean.includes('不去'+name))
   if(region) {
     const city=cities[region].find(name=>clean.includes(name))
-    if(city) return city
+    if(city) return clean.includes(region+city) || clean.includes(region+'省'+city) ? region+city : city
     const tail=clean.split(region)[1].replace(/^(?:省|(?:维吾尔|回族|壮族)?自治区)/,'')
     if(/^(?:$|[，,。\s\d一二三四五两]|玩|游|旅游|旅行|看|自由行|自驾|度假|攻略|出发)/.test(tail)) return region
   }

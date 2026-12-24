@@ -4,6 +4,7 @@ from math import asin, cos, radians, sin, sqrt
 from urllib.parse import urlencode
 
 from boundaries import within_area
+import amap_service
 from map_cache import hourly_cache
 from map_search import _features, _lock
 from places import fetch_json
@@ -56,8 +57,10 @@ def hotels(city: dict, anchors: list[dict]) -> list[dict]:
     unique = {}
     for center in centers:
         try:
-            with _lock:
-                rows = _search(*center)
+            rows = amap_service.search(city,center,"hotel")
+            if not rows:
+                with _lock:
+                    rows = _search(*center)
         except (OSError, ValueError, KeyError, AttributeError, HTTPException, TypeError):
             break
         for row in rows:

@@ -1,5 +1,7 @@
 import json
 import os
+import logging
+from urllib.error import URLError
 import sqlite3
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
@@ -7,27 +9,32 @@ from uuid import uuid4
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Query
 from covers import covers
+from photo_sources import additional_photos
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from starlette.middleware.trustedhost import TrustedHostMiddleware
+from accounts import Access, authorize, router as account_routes
 
-from intelligence import extract
+import amap_service
+from route_intake import route_intake
 from matching import matches, similar, LANDMARKS
 from planner import schedule
 from schemas import Prompt, Revision, TripInput
 
+logger = logging.getLogger("tripagent.jobs")
 ROOT = Path(__file__).resolve().parent
 REGIONS = json.loads((ROOT / "regions.json").read_text(encoding="utf-8"))
 DB = Path(os.getenv("TRIPAGENT_DB", ROOT / "data/trips.sqlite3"))
 
 
 @contextmanager
-def connection():
+def connection(*,write=False):
     db = sqlite3.connect(DB, timeout=10)
     db.row_factory = sqlite3.Row
     try:
         with db:
-            db.execute("BEGIN IMMEDIATE")
+            if not write:
+                db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield db
     finally:
         db.close()
@@ -35,8 +42,12 @@ def connection():
 
 @asynccontextmanager
 async def lifespan(app):
+    app.state.access = Access()
     DB.parent.mkdir(parents=True, exist_ok=True)
-    with connection() as db:
+    db = sqlite3.connect(DB,timeout=10)
+    try:
+        if db.execute("PRAGMA journal_mode=WAL").fetchone()[0].lower()!="wal":
+            raise RuntimeError("数据库无法启用 WAL")
         db.executescript("""
             CREATE TABLE IF NOT EXISTS trips(id TEXT PRIMARY KEY, settings TEXT, active TEXT);
             CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, trip TEXT, status TEXT, message TEXT, revision TEXT);
@@ -44,20 +55,19 @@ async def lifespan(app):
             CREATE INDEX IF NOT EXISTS job_trip ON jobs(trip);
             CREATE INDEX IF NOT EXISTS version_trip ON versions(trip);
         """)
+    finally:
+        db.close()
+    with connection(write=True) as db:
+        if "owner" not in {row["name"] for row in db.execute("PRAGMA table_info(trips)")}:
+            db.execute("ALTER TABLE trips ADD COLUMN owner TEXT NOT NULL DEFAULT ''")
+        db.execute("CREATE INDEX IF NOT EXISTS trip_owner ON trips(owner)")
         db.execute("UPDATE jobs SET status='failed',message='上次任务被中断，可以重试' WHERE status='running'")
     yield
 
 
 app = FastAPI(title="TripAgent", lifespan=lifespan)
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"])
-
-
-@app.middleware("http")
-async def local_requests(request: Request, call_next):
-    origin = request.headers.get("origin")
-    if request.method in {"POST", "DELETE"} and origin and origin != str(request.base_url).rstrip("/"):
-        return JSONResponse({"detail": "请在本机应用中操作"}, status_code=403)
-    return await call_next(request)
+app.middleware("http")(authorize)
+app.include_router(account_routes)
 
 
 def one(db, sql, *args):
@@ -67,14 +77,23 @@ def one(db, sql, *args):
     return dict(row)
 
 
+def owned_trip(db,tid,owner):
+    return one(db,"SELECT id,settings,active FROM trips WHERE id=? AND owner=?",tid,owner)
+
+
+def owned_job(db,jid,owner):
+    return one(db,"SELECT jobs.* FROM jobs JOIN trips ON trips.id=jobs.trip "
+                   "WHERE jobs.id=? AND trips.owner=?",jid,owner)
+
+
 @app.get("/api/health")
 def health():
-    return {"service": "TripAgent", "model": bool(os.getenv("TRIPAGENT_MODEL_URL") and os.getenv("TRIPAGENT_MODEL"))}
+    return {"service": "TripAgent", "amap_configured": bool(amap_service.key()), "model": bool(os.getenv("TRIPAGENT_MODEL_URL") and os.getenv("TRIPAGENT_MODEL"))}
 
 
 @app.post("/api/intake")
 def intake(prompt: Prompt):
-    return extract(prompt.text, prompt.destination)
+    return route_intake(prompt.text, prompt.destination)
 
 
 @app.get("/api/matches")
@@ -87,27 +106,31 @@ def location_matches(q: str, landmark: bool=False):
 
 
 @app.post("/api/trips", status_code=201)
-def create(settings: TripInput):
+def create(request: Request, settings: TripInput):
     region = settings.destination.removesuffix("省").removesuffix("维吾尔自治区").removesuffix("自治区")
     if region in REGIONS:
         raise HTTPException(422, f"请选择{region}的一座城市，例如{'、'.join(REGIONS[region])}。")
+    for stop in settings.stops:
+        if stop.city.removesuffix("省").removesuffix("自治区") in REGIONS:
+            raise HTTPException(422, f"请把{stop.city}细化为具体城市。")
     tid = uuid4().hex
-    with connection() as db:
-        db.execute("INSERT INTO trips VALUES(?,?,NULL)", (tid, settings.model_dump_json()))
+    with connection(write=True) as db:
+        db.execute("INSERT INTO trips(id,settings,owner) VALUES(?,?,?)",
+                   (tid, settings.model_dump_json(),request.state.owner))
     return {"id": tid}
 
 
 @app.get("/api/trips")
-def history():
+def history(request: Request):
     with connection() as db:
         return [{"id": row["id"], "settings": json.loads(row["settings"]), "active": row["active"]}
-                for row in db.execute("SELECT * FROM trips ORDER BY rowid DESC")]
+                for row in db.execute("SELECT * FROM trips WHERE owner=? ORDER BY rowid DESC",(request.state.owner,))]
 
 
 @app.delete("/api/trips/{tid}")
-def delete_trip(tid: str):
-    with connection() as db:
-        one(db, "SELECT id FROM trips WHERE id=?", tid)
+def delete_trip(request: Request, tid: str):
+    with connection(write=True) as db:
+        owned_trip(db,tid,request.state.owner)
         if db.execute("SELECT 1 FROM jobs WHERE trip=? AND status='running'", (tid,)).fetchone():
             raise HTTPException(409, "行程正在生成，请先取消任务或等待完成。")
         db.execute("DELETE FROM versions WHERE trip=?", (tid,))
@@ -117,9 +140,9 @@ def delete_trip(tid: str):
 
 
 @app.get("/api/trips/{tid}")
-def read(tid: str):
+def read(request: Request, tid: str):
     with connection() as db:
-        trip = one(db, "SELECT * FROM trips WHERE id=?", tid)
+        trip = owned_trip(db,tid,request.state.owner)
         trip["settings"] = json.loads(trip["settings"])
         trip["versions"] = []
         for row in db.execute("SELECT * FROM versions WHERE trip=? ORDER BY rowid DESC", (tid,)):
@@ -132,8 +155,9 @@ def read(tid: str):
 
 
 @app.post("/api/trips/{tid}/versions/{vid}/stay/{index}")
-def select_stay(tid: str, vid: str, index: int):
-    with connection() as db:
+def select_stay(request: Request, tid: str, vid: str, index: int):
+    with connection(write=True) as db:
+        owned_trip(db,tid,request.state.owner)
         row=one(db,"SELECT plan FROM versions WHERE trip=? AND id=?",tid,vid)
         plan=json.loads(row["plan"])
         stay=plan.get("stay_plan")
@@ -150,29 +174,52 @@ class Cancelled(Exception):
 
 
 def run_job(jid, tid, settings, base, revision):
+    stage = "准备规划"
+
     def progress(message):
-        with connection() as db:
+        nonlocal stage
+        stage = message
+        with connection(write=True) as db:
             if not db.execute("UPDATE jobs SET message=? WHERE id=? AND status='running'", (message, jid)).rowcount:
                 raise Cancelled()
 
     try:
-        plan = schedule(settings, progress, base, revision)
-        with connection() as db:
+        if settings.stops:
+            from multi_schedule import schedule_multi
+            plan = schedule_multi(settings, progress, base, revision)
+        else:
+            plan = schedule(settings, progress, base, revision)
+        with connection(write=True) as db:
             if db.execute("UPDATE jobs SET status='done',message='草稿已生成' WHERE id=? AND status='running'", (jid,)).rowcount:
                 db.execute("INSERT INTO versions VALUES(?,?,?,?)",
                            (jid, tid, revision.base_version if revision else None, json.dumps(plan, ensure_ascii=False)))
     except Cancelled:
         return
     except Exception as exc:
-        message = str(exc) if type(exc) is ValueError else "地点服务暂时不可用，请稍后重试。"
-        with connection() as db:
+        if type(exc) is ValueError:
+            message = str(exc)
+            logger.warning("Planning rejected job=%s stage=%s reason=%s",jid,stage,message)
+        else:
+            logger.exception("Planning failed job=%s stage=%s",jid,stage)
+            if isinstance(exc,TimeoutError) or isinstance(getattr(exc,"reason",None),TimeoutError):
+                message = "外部服务响应超时，请稍后重试。"
+            elif isinstance(exc,(URLError,ConnectionError)):
+                message = "无法连接外部服务，请检查网络后重试。"
+            elif isinstance(exc,sqlite3.Error):
+                message = "行程数据读写失败，请稍后重试。"
+            elif isinstance(exc,json.JSONDecodeError):
+                message = "收到的数据格式异常，暂时无法完成规划。"
+            else:
+                message = "行程生成发生内部错误，请稍后重试。"
+            message += f"（任务 {jid[:8]}）"
+        with connection(write=True) as db:
             db.execute("UPDATE jobs SET status='failed',message=? WHERE id=? AND status='running'", (message, jid))
 
 
-def enqueue(tid, tasks, revision=None):
+def enqueue(tid, tasks, owner, revision=None):
     jid = uuid4().hex
-    with connection() as db:
-        trip = one(db, "SELECT * FROM trips WHERE id=?", tid)
+    with connection(write=True) as db:
+        trip = owned_trip(db,tid,owner)
         if db.execute("SELECT 1 FROM jobs WHERE trip=? AND status='running'", (tid,)).fetchone():
             raise HTTPException(409, "已有任务在进行，请等待或取消。")
         base = None
@@ -194,33 +241,34 @@ def enqueue(tid, tasks, revision=None):
 
 
 @app.post("/api/trips/{tid}/generate", status_code=202)
-def generate(tid: str, tasks: BackgroundTasks):
-    return enqueue(tid, tasks)
+def generate(request: Request, tid: str, tasks: BackgroundTasks):
+    return enqueue(tid, tasks, request.state.owner)
 
 
 @app.post("/api/trips/{tid}/revise", status_code=202)
-def revise(tid: str, change: Revision, tasks: BackgroundTasks):
-    return enqueue(tid, tasks, change)
+def revise(request: Request, tid: str, change: Revision, tasks: BackgroundTasks):
+    return enqueue(tid, tasks, request.state.owner, change)
 
 
 @app.get("/api/jobs/{jid}")
-def job_state(jid: str):
+def job_state(request: Request, jid: str):
     with connection() as db:
-        return one(db, "SELECT * FROM jobs WHERE id=?", jid)
+        return owned_job(db,jid,request.state.owner)
 
 
 @app.post("/api/jobs/{jid}/cancel")
-def cancel(jid: str):
-    with connection() as db:
+def cancel(request: Request, jid: str):
+    with connection(write=True) as db:
+        owned_job(db,jid,request.state.owner)
         db.execute("UPDATE jobs SET status='cancelled',message='已取消' WHERE id=? AND status='running'", (jid,))
-        return one(db, "SELECT * FROM jobs WHERE id=?", jid)
+        return owned_job(db,jid,request.state.owner)
 
 
 @app.post("/api/trips/{tid}/versions/{vid}/activate")
-def activate(tid: str, vid: str):
-    with connection() as db:
+def activate(request: Request, tid: str, vid: str):
+    with connection(write=True) as db:
+        current = owned_trip(db,tid,request.state.owner)["active"]
         version = one(db, "SELECT * FROM versions WHERE trip=? AND id=?", tid, vid)
-        current = one(db, "SELECT active FROM trips WHERE id=?", tid)["active"]
         if current != vid and current != version["base"]:
             raise HTTPException(409, "旧草稿已过期。请重新打开当前行程。")
         db.execute("UPDATE trips SET active=? WHERE id=?", (vid, tid))
@@ -241,7 +289,7 @@ def preview_location(q: str = Query(min_length=2, max_length=100)):
 @app.get("/api/covers")
 def destination_covers(lat: float = Query(ge=-90, le=90), lon: float = Query(ge=-180, le=180),
                        month: int = Query(ge=1, le=12), country: str = Query("", max_length=2)):
-    photos = covers(lat, lon, month, country)
+    photos = covers(lat, lon, month, country, secondary=additional_photos)
     return JSONResponse(photos, headers={"Cache-Control": "private, max-age=3600" if photos else "no-store"})
 
 

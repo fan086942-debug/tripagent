@@ -4,6 +4,7 @@ import time
 from urllib.parse import urlencode
 
 from boundaries import within_area
+import amap_service
 from lodging_map import _km, _location
 from map_cache import hourly_cache
 from map_search import _features, _lock
@@ -60,8 +61,10 @@ def restaurants(city: dict, anchors: list[dict]) -> list[dict]:
     result = {}
     for center in centers:
         try:
-            with _lock:
-                rows = _search(*center)
+            rows = amap_service.search(city,center,"food")
+            if not rows:
+                with _lock:
+                    rows = _search(*center)
         except (OSError, ValueError, KeyError, AttributeError, HTTPException, TypeError):
             break
         for row in rows:

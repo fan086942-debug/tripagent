@@ -98,6 +98,38 @@ def locality_candidates(name: str) -> list[dict]:
     return []
 
 
+def administrative_location(province, parent, label):
+    # Some municipalities only have a city field. Never trust a bare name
+    # from a fuzzy search when a specific parent was chosen.
+    try:
+        with _lock:
+            rows = _query(label)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    for row in rows:
+        try:
+            p = row["properties"]
+            if p.get("countrycode") != "CN" or p.get("name") != label:
+                continue
+            if not (p.get("osm_key") == "place" and p.get("osm_value") in {"city","town","district","county","suburb"}
+                    or p.get("osm_key") == "boundary" and p.get("osm_value") == "administrative"):
+                continue
+            state = p.get("state") or p.get("city") or ""
+            if not state.startswith(province):
+                continue
+            if parent and not any(_subdivision.sub("",p.get(k) or "") == parent.removesuffix("市")
+                                  for k in ("city","county","district")):
+                continue
+            lon,lat = map(float,row["geometry"]["coordinates"])
+            if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+                continue
+            return dict(name=label,admin1=province,country="中国",country_code="CN",
+                        parent=parent,locality_level=label[-1],latitude=lat,longitude=lon)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+    return None
+
+
 def resolve_locality(name: str) -> dict | None:
     results = locality_candidates(name)
     return results[0] if len(results) == 1 else None

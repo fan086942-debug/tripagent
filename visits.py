@@ -8,7 +8,7 @@ from pathlib import Path
 from boundaries import within_area
 from highlights import extra_places, activity
 from map_search import visitor_sites
-from places import Place, travel
+from places import infrastructure, Place, travel
 from photography import photo_weight
 from popularity import signals
 from routing import road_matrix
@@ -63,11 +63,11 @@ def _visitor_type(row):
     return _site_types.get(kind, ("景点", "文化", False))
 
 
-def local_pool(city, places, trip):
+def local_pool(city, places, trip, *, extended=False):
     if not city.get("country_code"):
         return places
     extra = [*extra_places(city), *featured(city)]
-    rows = visitor_sites(round(city["latitude"],5),round(city["longitude"],5),extended=trip.days > 5)
+    rows = visitor_sites(round(city["latitude"],5),round(city["longitude"],5),extended=extended or trip.days > 5)
     if city.get("timezone") and trip.pace!="慢游" and not any("夜市" in r["name"] for r in rows):
         from map_search import night_sites
         rows = (*rows,*night_sites(round(city["latitude"],4),round(city["longitude"],4),city["country_code"]))
@@ -82,7 +82,11 @@ def local_pool(city, places, trip):
                            75,None,(),None,row["source"],row["source_url"],None))
     result = {}
     # Keep the requested spelling when different sources name the same site.
-    for p in sorted([*extra,*places], key=lambda item: item.name not in trip.must):
+    for p in sorted([*extra,*places], key=lambda item: (item.name not in trip.must,not item.id.startswith("amap-"))):
+        if p.name.endswith(("文化墙","壁画")) and p.theme=="自然":
+            p=replace(p,theme="文化",category="公共艺术")
+        if infrastructure(p.name):
+            continue
         if p.name not in trip.must and re.search("市辖区$|古城区$|自治州$|行政区$|街道办事处$|区人民政府$",p.name):
             continue
         if p.latitude is not None and not within_area(city,p.latitude,p.longitude):
@@ -103,6 +107,12 @@ def local_pool(city, places, trip):
                for old in result.values()):
             continue
         result.setdefault(name,p)
+    # Widen only after disallowed, duplicate and non-visitor sites have been removed.
+    usable = sum(p.latitude is not None and p.theme != "美食"
+                 and not any(x.casefold() in p.name.casefold() for x in getattr(trip,"avoid",()))
+                 for p in result.values())
+    if trip.days <= 5 and usable < trip.days * 2 and not extended:
+        return local_pool(city, tuple(result.values()), trip, extended=True)
     return tuple(result.values())
 
 
@@ -164,7 +174,7 @@ def focus(name,category,theme):
     text = name+" "+category
     if re.search("民俗|非遗|民间|手工|刺绣|工艺|壁画|巴扎|民街|茶马|茶馆|会馆|民居|民族|传统村落",text):
         return "文化",44,"体验当地民俗与传统生活"
-    if re.search("历史|歷史|古迹|遗址|旧址|纪念馆|故居|古建|古城|古镇|古村|古街|老街|城墙|故城|宫殿|王宫|故宫|古塔|寺庙|宗教|教堂|神社|祠堂|书院|城堡|堡垒|文物|historical|heritage|temple|castle",text,re.I) or name.endswith(("寺","庙","祠","陵")):
+    if re.search("历史|歷史|石窟|古迹|遗址|旧址|纪念馆|故居|古建|古城|古镇|古村|古街|老街|城墙|故城|宫殿|王宫|故宫|古塔|寺庙|宗教|教堂|神社|祠堂|书院|城堡|堡垒|文物|historical|heritage|temple|castle",text,re.I) or name.endswith(("寺","庙","祠","陵")):
         return "文化",43,"了解当地历史与建筑"
     if re.search("科技馆|科学技术馆|科学馆|图书馆|水上乐园|主题公园|儿童公园|游乐园|动物园|水族馆|体育公园",text):
         return "",0,""
@@ -208,6 +218,31 @@ def prepare(city, places, trip):
     return places
 
 
+def ordinary_park(p):
+    """A generic green space has a smaller theme signal than a scenic destination."""
+    return (bool(re.search("公园|公園|花园|花園|park$", p.name, re.I))
+            and not re.search("国家|森林|湿地|地质|遗址|植物|风景|海滨|national", p.name, re.I))
+
+
+def landmark_weight(p, city):
+    """Evidence of destination-specific interest, independent of travel mode."""
+    if p.latitude is None or p.id.startswith(("idea-", "meal-", "flex-")):
+        return 0
+    local = city["name"].removesuffix("市")
+    buzz = city.get("interest",{}).get(p.id,{}).get("score",0)
+    if p.name in (local+"市博物馆", local+"博物馆", local+"博物院"):
+        return 33
+    if ordinary_park(p) and buzz < 12:
+        return 0
+    if re.search(r"石窟$|国家公园$|世界遗产$|国家级自然保护区$",p.name) and (activity(p.name) or buzz):
+        return 40
+    if p.source == "维基百科 · 城市精选" or buzz >= 12:
+        return 20
+    if activity(p.name) and re.search("古建|古城|古迹|遗址|风景区|博物馆", p.category):
+        return 14
+    return 0
+
+
 def appeal(p, city):
     if p.theme=="美食":
         return 0 if p.id.startswith("meal-") else 6
@@ -217,7 +252,11 @@ def appeal(p, city):
     if p.source=="维基百科 · 城市精选":
         score += 17
     if activity(p.name):
-        score += 23
+        score += 8 if ordinary_park(p) else 20
+    if ordinary_park(p):
+        score -= 10
+    if re.search("站前广场|站前廣場|社区公园|街心公园|口袋公园|工业园区",p.name):
+        score -= 22
     if re.search("博物馆|古城|古镇|美术馆|历史街区|国家公园|故宫",p.name):
         score += 7
     if p.latitude is None:
@@ -239,7 +278,7 @@ def transfer(origin, dest, roads):
     leg = travel(origin,dest)
     minutes = roads.get((origin.id,dest.id))
     if minutes and leg["mode"]!="步行":
-        leg.update(minutes=minutes+10, mode="驾车",source="OSRM 驾车时间含 10 分钟上下车余量，不含实时路况。")
+        leg.update(minutes=minutes+10, mode="驾车",source=f"{getattr(roads,'provider','OSRM')} 驾车时间含 10 分钟上下车余量，不含实时路况。")
     return leg
 
 
