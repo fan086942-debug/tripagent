@@ -4,25 +4,41 @@
       "name": "艾菲爾鐵塔",
       "id": 20125,
       "latitude": 48.85822222,
-      "longitude": 2.2945
+      "longitude": 2.2945,
+      "aliases": [
+        "埃菲尔铁塔",
+        "Eiffel Tower",
+        "Tour Eiffel"
+      ]
     },
     {
       "name": "奥赛博物馆",
       "id": 72461,
       "latitude": 48.86,
-      "longitude": 2.328
+      "longitude": 2.328,
+      "aliases": [
+        "Musée d'Orsay"
+      ]
     },
     {
       "name": "巴黎聖母院",
       "id": 74706,
       "latitude": 48.853,
-      "longitude": 2.3498
+      "longitude": 2.3498,
+      "aliases": [
+        "Notre Dame",
+        "Notre-Dame de Paris",
+        "巴黎圣母院"
+      ]
     },
     {
       "name": "巴黎凯旋门",
       "id": 120300,
       "latitude": 48.87379722,
-      "longitude": 2.29501111
+      "longitude": 2.29501111,
+      "aliases": [
+        "Arc de Triomphe"
+      ]
     },
     {
       "name": "龐畢度中心",
@@ -60,7 +76,11 @@
       "name": "明治神宫",
       "id": 37854,
       "latitude": 35.67611111,
-      "longitude": 139.69916667
+      "longitude": 139.69916667,
+      "aliases": [
+        "明治神宮",
+        "Meiji Shrine"
+      ]
     },
     {
       "name": "三鷹之森吉卜力美術館",
@@ -72,13 +92,20 @@
       "name": "東京晴空塔",
       "id": 442838,
       "latitude": 35.71,
-      "longitude": 139.81
+      "longitude": 139.81,
+      "aliases": [
+        "东京晴空塔",
+        "Tokyo Skytree"
+      ]
     },
     {
       "name": "上野公園",
       "id": 524580,
       "latitude": 35.71222222,
-      "longitude": 139.77111111
+      "longitude": 139.77111111,
+      "aliases": [
+        "Ueno Park"
+      ]
     },
     {
       "name": "代代木公园",
@@ -116,13 +143,20 @@
       "name": "万神庙",
       "id": 82759,
       "latitude": 41.89833333,
-      "longitude": 12.47666667
+      "longitude": 12.47666667,
+      "aliases": [
+        "Pantheon"
+      ]
     },
     {
       "name": "特雷維噴泉",
       "id": 802093,
       "latitude": 41.90083333,
-      "longitude": 12.48305556
+      "longitude": 12.48305556,
+      "aliases": [
+        "Trevi Fountain",
+        "特莱维喷泉"
+      ]
     },
     {
       "name": "古羅馬廣場",
@@ -154,7 +188,12 @@
       "name": "伏見稻荷大社",
       "id": 647137,
       "latitude": 34.96694444,
-      "longitude": 135.77305556
+      "longitude": 135.77305556,
+      "aliases": [
+        "伏见稻荷大社",
+        "伏見稲荷大社",
+        "Fushimi Inari Taisha"
+      ]
     },
     {
       "name": "八坂神社",
@@ -204,7 +243,10 @@
       "name": "杜甫草堂",
       "id": 37908,
       "latitude": 30.66194444,
-      "longitude": 104.02611111
+      "longitude": 104.02611111,
+      "aliases": [
+        "Du Fu Thatched Cottage"
+      ]
     },
     {
       "name": "文殊院",
@@ -228,7 +270,11 @@
       "name": "成都大熊猫繁育研究基地",
       "id": 1229144,
       "latitude": 30.742306,
-      "longitude": 104.135901
+      "longitude": 104.135901,
+      "aliases": [
+        "成都大熊貓繁育研究基地",
+        "Chengdu Research Base of Giant Panda Breeding"
+      ]
     },
     {
       "name": "九眼橋",
@@ -242,19 +288,30 @@
       "name": "上海博物馆",
       "id": 15599,
       "latitude": 31.230278,
-      "longitude": 121.470556
+      "longitude": 121.470556,
+      "aliases": [
+        "Shanghai Museum"
+      ]
     },
     {
       "name": "外滩",
       "id": 45258,
       "latitude": 31.23885556,
-      "longitude": 121.48716389
+      "longitude": 121.48716389,
+      "aliases": [
+        "The Bund",
+        "外灘"
+      ]
     },
     {
       "name": "豫园",
       "id": 201517,
       "latitude": 31.22916667,
-      "longitude": 121.4875
+      "longitude": 121.4875,
+      "aliases": [
+        "豫園",
+        "Yu Garden"
+      ]
     },
     {
       "name": "上海自然博物馆",

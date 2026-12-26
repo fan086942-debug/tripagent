@@ -15,8 +15,12 @@ from fastapi.staticfiles import StaticFiles
 from accounts import Access, authorize, router as account_routes
 
 import amap_service
+import amap_budget
 from route_intake import route_intake
+from international import CountryConflict
 from matching import matches, similar, LANDMARKS
+from intelligence import travel_today
+from revision_intent import Clarification, validate_request
 from planner import schedule
 from schemas import Prompt, Revision, TripInput
 
@@ -93,7 +97,17 @@ def health():
 
 @app.post("/api/intake")
 def intake(prompt: Prompt):
-    return route_intake(prompt.text, prompt.destination)
+    try:
+        result = route_intake(prompt.text, prompt.destination)
+    except CountryConflict as exc:
+        raise HTTPException(422, str(exc)) from exc
+    check_start(result["fields"].get("start"))
+    return result
+
+
+def check_start(start):
+    if start and str(start) < travel_today().isoformat():
+        raise HTTPException(422, "出发日期已过，请选择今天或以后的日期（北京时间）。")
 
 
 @app.get("/api/matches")
@@ -107,6 +121,7 @@ def location_matches(q: str, landmark: bool=False):
 
 @app.post("/api/trips", status_code=201)
 def create(request: Request, settings: TripInput):
+    check_start(settings.start)
     region = settings.destination.removesuffix("省").removesuffix("维吾尔自治区").removesuffix("自治区")
     if region in REGIONS:
         raise HTTPException(422, f"请选择{region}的一座城市，例如{'、'.join(REGIONS[region])}。")
@@ -196,7 +211,7 @@ def run_job(jid, tid, settings, base, revision):
     except Cancelled:
         return
     except Exception as exc:
-        if type(exc) is ValueError:
+        if type(exc) is ValueError or isinstance(exc, Clarification):
             message = str(exc)
             logger.warning("Planning rejected job=%s stage=%s reason=%s",jid,stage,message)
         else:
@@ -234,6 +249,12 @@ def enqueue(tid, tasks, owner, revision=None):
         saved = json.loads(trip["settings"])
         saved["themes"] = [t for t in saved.get("themes",[]) if t!="亲子"]
         settings = TripInput.model_validate(saved)
+        check_start(settings.start)
+        if revision:
+            try:
+                validate_request(revision.text, base, revision.day, revision.locks)
+            except Clarification as question:
+                return JSONResponse({"code":"clarification", "detail":str(question)}, status_code=422)
         db.execute("INSERT INTO jobs VALUES(?,?,'running','准备规划',?)",
                    (jid, tid, revision.model_dump_json() if revision else None))
     tasks.add_task(run_job, jid, tid, settings, base, revision)
@@ -279,7 +300,8 @@ def activate(request: Request, tid: str, vid: str):
 def preview_location(q: str = Query(min_length=2, max_length=100)):
     from places import destination_location
     try:
-        return destination_location(q.strip())
+        with amap_budget.preview(q.strip()):
+            return destination_location(q.strip())
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     except OSError as exc:

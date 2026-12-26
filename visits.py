@@ -3,6 +3,9 @@ from dataclasses import replace
 from functools import lru_cache
 import re
 import json
+from site_rules import folded, VENUE, anchor, non_visit
+import discovery
+import landmarks
 from pathlib import Path
 
 from boundaries import within_area
@@ -11,7 +14,7 @@ from map_search import visitor_sites
 from places import infrastructure, Place, travel
 from photography import photo_weight
 from popularity import signals
-from routing import road_matrix
+from routing import road_matrix, provider
 from scenic import distance
 
 SITES = json.loads(Path(__file__).with_name("city_sites.json").read_text(encoding="utf-8"))
@@ -31,6 +34,11 @@ def featured(city):
 
 
 _site_types = {
+    "peak": ("山峰","自然",False), "lake": ("湖泊","自然",False),
+    "waterfall": ("瀑布","自然",False), "glacier": ("冰川","自然",False),
+    "volcano": ("火山","自然",False), "nature_reserve": ("自然保护区","自然",False),
+    "place_of_worship": ("宗教建筑","文化",False), "monument": ("纪念建筑","文化",False),
+    "ruins": ("遗址","文化",False), "artwork": ("公共艺术","文化",False),
     "gallery": ("美术馆", "文化", True), "museum": ("博物馆", "文化", True),
     "theme_park": ("主题公园", "休闲", False), "zoo": ("动物园", "休闲", False),
     "aquarium": ("水族馆", "休闲", True), "viewpoint": ("观景台", "摄影", False),
@@ -40,93 +48,281 @@ _site_types = {
 }
 
 
-def _visitor_type(row):
-    name = row["name"]
+def _visitor_type(row, requested=False):
+    name = folded(row["name"])
     kind = row.get("tag", "").partition(":")[2] or row.get("tourism")
-    if re.search(r"售票|入口|出口|停车|检票|卫生间|游客中心|服务中心|酒店|旅行社|购物|商店|超市|便利店|"
-                 r"管理处|公交站|地铁站|派出所|小区|幼儿园|餐厅|烧烤店|^观景平?台$|^夜市$|"
-                 r"\b(parking|ticket office|entrance|hotel|restaurant|visitor cent(?:er|re))\b", name, re.I):
+    if non_visit(name):
+        return None
+    if VENUE.search(name):
+        return _site_types["museum"] if kind != "gallery" else _site_types["gallery"]
+    if not requested and re.search(
+            r"售票|入口|出口|停车|检票|卫生间|游客中心|服务中心|酒店|旅行社|购物|商店|超市|便利店|"
+            r"管理处|公交站|地铁站|派出所|小区|幼儿园|餐厅|烧烤店|^观景平?台$|^夜市$|"
+            r"\b(parking|ticket office|entrance|hotel|restaurant|visitor cent(?:er|re))\b", name):
+        return None
+    if kind=="water":
+        if re.search(r"水库|消防|污水|排水|蓄水|工地|水池|泳池|鱼池|化粪池|沉淀池|reservoir|sewage",name):
+            return None
+        if re.search(r"(?:湖|海子|错|^滇池)$|\blake\b",name):
+            return _site_types["lake"]
+        if requested or re.search(r"(?:江|河|溪|潭|泉|湾|湿地|泻湖|海峡|瀑布|海)$|\b(?:lagoon|bay|river|falls)\b",name):
+            return ("水域","自然",False)
         return None
     if kind in ("marketplace", "attraction","food_court"):
         if re.search(r"(夜市|夜市街|night market)$", name, re.I):
             return ("夜市", "文化", False)
         if kind == "marketplace":
+            if requested or re.search(r"巴扎|传统市场|古集|老街|古街|步行街|老市集|历史街区|市集街|里$|"
+                                      r"\b(?:bazaar|souk|souq|historic market|floating market)\b",name):
+                return ("传统市集","文化",False)
             return None
         if re.search("步行街$|历史街区$|老街$", name):
             return ("步行街", "文化", False)
+        if re.search("湖$|^滇池$|草原$|峡谷$|雪山$|公園$|風景區$|國家公園$|海滩$|冰川$", name):
+            return ("风景区", "自然", False)
         if re.search("公园$|植物园$|森林$|湿地$|瀑布$|风景区$", name):
             return ("风景区", "自然", False)
         if re.search("观景台$|观景平台$", name):
             return _site_types["viewpoint"]
-    if kind == "garden" and not re.search(r"植物园|植物園|园林|botanic", name, re.I):
-        return None
+    if kind == "garden" and not requested:
+        if (re.search(r"私家|私人|社区|住宅|街心|小区|绿化|幼儿|private|residential",name)
+                or not re.search(r".+[园苑]$|园林|庭園|庭园|^(?:艺圃|狮子林|沧浪亭)$|\b(?:gardens?|jardin|botanic\w*)\b", name)):
+            return None
     return _site_types.get(kind, ("景点", "文化", False))
 
 
 def local_pool(city, places, trip, *, extended=False):
     if not city.get("country_code"):
+        # An editorial guide can still supply its own sourced, located entries
+        # when the map gives no usable center. Never assign coordinates to ideas.
+        if city.get("guide"):
+            indexed = tuple(featured(city))
+            names = {canonical(p.name) for p in places if p.latitude is not None}
+            return (*places, *(p for p in indexed if canonical(p.name) not in names))
         return places
+    stages, aliases = [], {}
+    base = _base_pool(city,places,trip,extended,stages)
+    rows = discovery.search(city,base,trip)
+    meta = city.setdefault("discovery",{})
+    meta["base_stages"] = stages
+    meta["mapped"] = {"input":0,"kept":0}
+    extra = _mapped(city,rows,trip,meta["mapped"],aliases)
+    meta["quality"] = {}
+    combined = _merge(city,base,extra,trip,trace=meta["quality"],aliases=aliases)
+    old = {p.id for p in base}
+    additions = [p for p in combined if p.id not in old]
+    meta["added"] = len(additions)
+    meta["added_ids"] = [p.id for p in additions]
+    return combined
+
+
+def _base_pool(city,places,trip,extended,stages):
     extra = [*extra_places(city), *featured(city)]
     rows = visitor_sites(round(city["latitude"],5),round(city["longitude"],5),extended=extended or trip.days > 5)
     if city.get("timezone") and trip.pace!="慢游" and not any("夜市" in r["name"] for r in rows):
         from map_search import night_sites
         rows = (*rows,*night_sites(round(city["latitude"],4),round(city["longitude"],4),city["country_code"]))
+    stage = {"mapped":{"input":0,"kept":0},"merged":{}}
+    stages.append(stage)
+    result = _merge(city,[*extra,*_mapped(city,rows,trip,stage["mapped"])],places,trip,trace=stage["merged"])
+    usable = sum(p.latitude is not None and p.theme!="美食"
+                 and not any(x.casefold() in p.name.casefold() for x in trip.avoid)
+                 for p in result)
+    if trip.days <= 5 and usable < trip.days * 2 and not extended:
+        return _base_pool(city,result,trip,True,stages)
+    return result
+
+
+def _drop(trace, key, reason, kept=None):
+    if trace is None:
+        return
+    counts = trace.setdefault("dropped", {})
+    counts[reason] = counts.get(reason, 0) + 1
+    trace.setdefault("decisions", []).append([key,reason,kept])
+    examples = trace.setdefault("examples", [])
+    if len(examples) < 40:
+        examples.append(dict(id=key, reason=reason, kept_id=kept))
+
+
+def _mapped(city, rows, trip=None, trace=None, aliases=None):
     for row in rows:
+        if trace is not None:
+            trace["input"] = trace.get("input",0) + 1
         if not within_area(city,row["latitude"],row["longitude"],country=row["country_code"],province=row["province"]):
+            _drop(trace,row["id"],"area")
             continue
-        site_type = _visitor_type(row)
+        names = (row["name"], *row.get("aliases",()))
+        labels = {canonical(n) for n in names}
+        if trip and any(canonical(x) in label for x in trip.avoid for label in labels):
+            _drop(trace,row["id"],"avoid")
+            continue
+        requested = bool(trip and any(canonical(x) in labels for x in trip.must))
+        if requested and trace is not None and anchor(row["name"]):
+            trace.setdefault("navigation_anchors", []).append({
+                k:row[k] for k in ("id","name","latitude","longitude","source")
+            })
+        site_type = _visitor_type(row,requested)
         if not site_type:
+            _drop(trace,row["id"],"non_visit")
             continue
+        name = next((x for x in trip.must if canonical(x) in labels), names[0]) if trip else names[0]
+        if aliases is not None and len(names)>1:
+            aliases[row["id"]] = labels
+        if trace is not None:
+            trace["kept"] = trace.get("kept",0) + 1
         label, theme, indoor = site_type
-        extra.append(Place(row["id"], row["name"],label,theme,indoor,row["latitude"],row["longitude"],
-                           75,None,(),None,row["source"],row["source_url"],None))
+        yield Place(row["id"], name,label,theme,indoor,row["latitude"],row["longitude"],
+                           75,None,(),None,row["source"],row["source_url"],None)
+
+
+_ALIASES = {folded(alias):folded(site["name"]) for sites in SITES.values()
+            for site in sites for alias in site.get("aliases",())}
+
+
+@lru_cache(maxsize=4096)
+def canonical(name):
+    label = folded(name)
+    return _ALIASES.get(label,label)
+
+
+_FACILITY = re.compile(
+    r"宾馆|賓館|酒店|停车场|停車場|游客中心|遊客中心|售票处|检票口|旅行社|购物中心|党建文化广场|"
+    r"地铁站$|城铁站$|公交站$|地下鉄駅$|\b(?:parking lot|hotel|visitor cent(?:er|re)|metro station|sta\.)$|"
+    r"^apple\s*[\u4e00-\u9fff]+$", re.I)
+_COMPLEX = re.compile(r"博览区|风景(?:名胜)?区|景区|公园|遗址|博物馆|山水园|园林|度假区|古城|古镇|城堡|宫殿|寺庙")
+_DETAIL = re.compile(r"^(?:[·—\-－、/]|.{0,12}(?:古道|步道|广场|观景台|观景点|凉亭|大门|入口|出口|[东西南北]门)$)")
+_VIEW = re.compile(r"から[見见]た|の眺望|の眺め|远眺|眺望|俯瞰|全景观景|view of |blick auf ",re.I)
+
+
+@lru_cache(maxsize=4096)
+def _stem(label, locality):
+    name = re.sub(r"[(].*?[)]|\s","",canonical(label))
+    name = name.replace("驻新疆办事处", "驻疆办事处").replace("雅马里克山","雅玛里克山")
+    prefix = canonical(locality).removesuffix("市")
+    if prefix and name.startswith(prefix):
+        name = name[len(prefix):].removeprefix("市").lstrip("-·— ") or name
+    return re.sub(r"(?<=山)(旅游风景区|森林公园)$|(?<=公园)[东南西北]园$", "", name)
+
+
+def _subsites(points, locality, must, trace):
+    """Require name evidence AND proximity. No collapsing an entire town."""
+    roots = [(p, _stem(p.name,locality)) for p in points if p.latitude is not None and p.theme!="美食"]
+    removed = set()
+    for parent, name in sorted(roots,key=lambda pair:len(pair[1])):
+        if parent.id in removed or len(name)<3:
+            continue
+        complex_site = _COMPLEX.search(name)
+        for child, label in roots:
+            if child.id in removed or child.id==parent.id or name not in label or label==name:
+                continue
+            rest = label.replace(name,"",1)
+            # A separately named museum may deserve a visit of its own.
+            if re.search(r"博物馆|美术馆|纪念馆|大教堂|纪念堂|动物园|植物园|公园|图书馆|科技馆|展览馆|[塔阁桥]$",rest):
+                continue
+            view = _VIEW.search(label) or _VIEW.search(child.name)
+            if not view and not (complex_site and label.startswith(name) and
+                    (_DETAIL.search(rest) or (len(rest)>=2 and name.startswith(rest)))):
+                continue
+            if distance(vars(parent),vars(child))>1.2:
+                continue
+            if child.name in must:
+                if parent.name not in must:
+                    removed.add(parent.id)
+                    _drop(trace,parent.id,"requested_subsite",child.id)
+                continue
+            removed.add(child.id)
+            _drop(trace,child.id,"subsite",parent.id)
+    return tuple(p for p in points if p.id not in removed)
+
+
+def _merge(city,places,extra,trip,*,trace=None,aliases=None):
+    points = [*places,*extra]
+    if trace is not None:
+        trace.update(input=len(points),dropped={},examples=[])
+        trace["origins"] = {p.id:p.source for p in points}
+    aliases = aliases or {}
+    locality = city["name"]
     result = {}
+    index = {}
+    must = set(trip.must)
+    leads = None
+    spellings = {canonical(n):n for n in trip.must}
+    if spellings:
+        points = [replace(p,name=spellings[canonical(p.name)]) if
+                  p.name not in must and canonical(p.name) in spellings else p for p in points]
     # Keep the requested spelling when different sources name the same site.
-    for p in sorted([*extra,*places], key=lambda item: (item.name not in trip.must,not item.id.startswith("amap-"))):
+    for p in sorted(points,key=lambda item: (item.name not in must,item.latitude is None,not item.id.startswith("amap-"),
+                    not bool(activity(item.name)),item.source=="维基百科 · 地区与主题")):
         if p.name.endswith(("文化墙","壁画")) and p.theme=="自然":
             p=replace(p,theme="文化",category="公共艺术")
-        if infrastructure(p.name):
+        if p.theme!="美食" and any(canonical(x) in canonical(p.name) for x in trip.avoid):
+            _drop(trace,p.id,"avoid")
             continue
-        if p.name not in trip.must and re.search("市辖区$|古城区$|自治州$|行政区$|街道办事处$|区人民政府$",p.name):
+        if not p.name.strip() or infrastructure(p.name):
+            _drop(trace,p.id,"infrastructure")
+            continue
+        if p.theme!="美食" and (non_visit(p.name) or p.category in ("大洲","国家","行政区划")):
+            _drop(trace,p.id,"non_visit")
+            continue
+        if p.name not in must and p.theme!="美食" and not VENUE.search(folded(p.name)) and (_FACILITY.search(folded(p.name)) or
+                re.search("市辖区$|古城区$|自治州$|行政区$|街道办事处$|区人民政府$",p.name)):
+            _drop(trace,p.id,"facility")
             continue
         if p.latitude is not None and not within_area(city,p.latitude,p.longitude):
+            _drop(trace,p.id,"area")
+            continue
+        if p.latitude is not None and p.theme != "美食":
+            km = distance(city,vars(p))
+            if km > discovery.local_radius(city):
+                if leads is None:
+                    leads = {canonical(n) for n in landmarks.pending(city,(),trip)}
+                if p.name in must or (km <= 50 and p.source_url and canonical(p.name) in leads
+                                      and not discovery.rural(city)):
+                    city.setdefault("_nearby_leads",{}).setdefault(p.id, dict(
+                        name=p.name, kind=p.category, theme=p.theme, indoor=p.indoor,
+                        latitude=p.latitude, longitude=p.longitude, tourism="attraction",
+                        source=p.source, source_url=p.source_url, nearby_id=p.id))
+                    _drop(trace,p.id,"pending_roundtrip")
+                else:
+                    _drop(trace,p.id,"outside_local_radius")
+                continue
+        if p.id in result:
+            _drop(trace,p.id,"same_id",p.id)
             continue
         # Identical placeholder meals represent independent days, not duplicate POIs.
         if p.id.startswith("meal-"):
             result[p.id] = p
             continue
-        name = re.sub(r"[（(].*?[）)]|\s","",p.name).casefold()
-        name = name.replace("驻新疆办事处", "驻疆办事处").replace("雅马里克山","雅玛里克山")
-        if name.startswith(city["name"].removesuffix("市")):
-            name = name.removeprefix(city["name"].removesuffix("市")).removeprefix("市") or name
-        name = re.sub(r"(?<=山)(旅游风景区|森林公园)$|(?<=公园)[东南西北]园$", "", name)
-        if name in result and p.name in trip.must and result[name].name != p.name:
-            name = p.name
-        if any(old.id==p.id or (p.name not in trip.must and p.latitude is not None
-               and old.latitude is not None and _near_duplicate(p,old))
-               for old in result.values()):
+        names = aliases.get(p.id,{canonical(p.name)})
+        # Only compare points sharing a name or a gate/park stem.
+        keys = [("name",label) for label in sorted(names)]
+        if p.latitude is not None:
+            keys.append(("site",_gate(p.name,locality)))
+        duplicate = None
+        if p.name not in must or p.id.startswith("idea-"):
+            duplicate = next((old for k in keys for old in index.get(k,())
+                              if old.latitude is None or p.latitude is None
+                              or distance(vars(p),vars(old))<=.5),None)
+        if duplicate:
+            _drop(trace,p.id,"same_site",duplicate.id)
             continue
-        result.setdefault(name,p)
-    # Widen only after disallowed, duplicate and non-visitor sites have been removed.
-    usable = sum(p.latitude is not None and p.theme != "美食"
-                 and not any(x.casefold() in p.name.casefold() for x in getattr(trip,"avoid",()))
-                 for p in result.values())
-    if trip.days <= 5 and usable < trip.days * 2 and not extended:
-        return local_pool(city, tuple(result.values()), trip, extended=True)
-    return tuple(result.values())
+        result[p.id] = p
+        for key in keys:
+            index.setdefault(key,[]).append(p)
+    kept = _subsites(result.values(),locality,must,trace)
+    if trace is not None:
+        trace["kept"] = len(kept)
+    return kept
 
 
-def _near_duplicate(a, b):
-    km = distance(vars(a), vars(b))
-    if km < .045:
-        return True
-    if km > .5:
-        return False
-    # A scenic area's map pin and its gate often have distinct IDs.
-    def stem(name):
-        return re.sub(r"(?:风景名胜区|风景区|景区|[东南西北正]门)$", "", name)
-    root = stem(a.name)
-    return len(root) >= 3 and root == stem(b.name)
+def _gate(name, locality):
+    label = _stem(name,locality)
+    root = re.sub(r"(?:风景名胜区|风景区|景区|[东南西北正]门)$","",label)
+    return root if len(root)>=3 else label
+
+
+def _near_duplicate(a, b, locality=""):
+    return _gate(a.name,locality)==_gate(b.name,locality) and distance(vars(a),vars(b))<=.5
 
 
 @lru_cache(maxsize=1024)
@@ -278,7 +474,7 @@ def transfer(origin, dest, roads):
     leg = travel(origin,dest)
     minutes = roads.get((origin.id,dest.id))
     if minutes and leg["mode"]!="步行":
-        leg.update(minutes=minutes+10, mode="驾车",source=f"{getattr(roads,'provider','OSRM')} 驾车时间含 10 分钟上下车余量，不含实时路况。")
+        leg.update(minutes=minutes+10, mode="驾车",source=f"{provider(roads,(origin.id,dest.id))} 驾车时间含 10 分钟上下车余量，不含实时路况。")
     return leg
 
 
@@ -287,6 +483,10 @@ def annotate(item, city):
     label = city.get("interest",{}).get(p["id"],{}).get("label","")
     item["interest"] = label
     item["activity"] = activity(p["name"]) or profile(p["name"],p["category"])[1]
+    if discovery.rural(city) and p.get("latitude") is not None:
+        km = distance(city,p)
+        if km >= 5:
+            item["activity"] = f"周边 · 距{city['name']}中心直线约 {km:.1f} 公里。"+item["activity"]
     if city.get("template") and p["id"].startswith("idea-"):
         item["activity"] = "附近没有查到足够的可核实地点，这段时间可休息或延长上一站。"
         item["flexible"] = True

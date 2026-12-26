@@ -2,7 +2,7 @@
 import {ChevronDown} from 'lucide-vue-next'
 import {ArrowRight} from 'lucide-vue-next'
 import {useJourney} from './useJourney'
-const {multi,back,modes, lodgings, form, minDate, hasWishes, transport, retry, generate, error}=useJourney()
+const {multi,back,modes, lodgings, form, minDate,refreshDate, hasWishes, transport, retry, generate, error}=useJourney()
 
 </script>
 <template>
@@ -15,7 +15,7 @@ const {multi,back,modes, lodgings, form, minDate, hasWishes, transport, retry, g
         </div>
         <small v-if="form.origin || form.return_to">{{form.origin?'出发地 · '+form.origin:''}}　{{form.return_to?'返程地 · '+form.return_to:''}}</small>
         <div class="fields essentials">
-          <label>出发日期<input type="date" required :min="minDate" v-model="form.start"></label>
+          <label>出发日期<input type="date" required :min="minDate" @focus="refreshDate" v-model="form.start"></label>
           <label>全团预算（元）<input id="budget" type="number" required min="1" max="1000000" placeholder="输入总金额" v-model.number="form.budget"></label>
           <label v-if="multi">旅行天数<input type="text" readonly :value="form.days+' 天'"></label>
           <label v-else>旅行天数（1～15）<input type="number" required min="1" max="15" v-model.number="form.days"></label>

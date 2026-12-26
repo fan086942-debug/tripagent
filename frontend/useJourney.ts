@@ -57,8 +57,9 @@ const baseName=computed(()=>activeCity.value?.level && activeCity.value.level!==
 const suggestions=computed(()=>comparison.value.length ? comparison.value.map(city=>({city,description:advice(city,[])})) : region.value ? regionalChoices(region.value) : recommend(prompt.value,form.themes))
 const confirmRegion=computed(()=>regionOf(form.destination))
 const intro=computed(()=>multi.value?'各站共用旅行偏好，转城当天会为交通留出时间。':advice(form.destination,form.themes))
-const today=new Date()
-const minDate=[today.getFullYear(),String(today.getMonth()+1).padStart(2,'0'),String(today.getDate()).padStart(2,'0')].join('-')
+const travelToday=()=>new Date(Date.now()+8*3600000).toISOString().slice(0,10)
+const minDate=ref(travelToday())
+function refreshDate(){minDate.value=travelToday()}
 const steps:Step[]=['start','discover','style','confirm','result']
 const previousCity=ref('')
 const placesCity=ref('')
@@ -197,7 +198,7 @@ function replaceMust(oldName:string, name:string) {
 const trip=ref<Trip|null>(null), plan=ref<Version|null>(null), dayIndex=ref(0)
 const panel=ref<HTMLDialogElement>(), detail=ref<Item>(), drawer=ref('')
 const locks=ref<string[]>([]), change=ref('')
-const {working,jobId,retry,phase,progress,action,poll,submit,cancel}=useJobs(load,error,message)
+const {question,working,jobId,retry,phase,progress,action,poll,submit,cancel}=useJobs(load,error,message)
 const {history,deleting,deleteError,refresh,removeTrip}=useHistory(trip,working,reset,lastKey)
 const activeDay = computed(()=>plan.value?.days[dayIndex.value])
 const segment=computed(()=>plan.value?.segments?.find(s=>s.start_day<=dayIndex.value+1 && dayIndex.value+1<s.start_day+s.days))
@@ -235,7 +236,7 @@ watch(previewName, async (name, _, cleanup)=>{
 },{immediate:true})
 const {photo:cover, loading:coverLoading, retry:retryCover} = useCover(
   computed(()=>step.value==='result' ? activeCity.value : preview.value || (previewName.value ? {name:previewName.value} : undefined)),
-  computed(()=>step.value==='result' ? activeDay.value?.date || minDate : form.start || minDate))
+  computed(()=>step.value==='result' ? activeDay.value?.date || minDate.value : form.start || minDate.value))
 const stages = ['旅行偏好','出行信息']
 const stage = computed(()=>steps.indexOf(step.value)-steps.indexOf('style'))
 const stay = computed(()=>segment.value?.stay || plan.value?.stay_plan)
@@ -290,6 +291,7 @@ async function parse(undecided=false) {
     Object.assign(form,initial,{themes:[]},result.fields)
     setPreferences(result.fields)
     form.rooms=Math.ceil(form.travelers/2)
+    if(result.route?.kind==='unknown' && result.route.warning) throw new Error(result.route.warning)
     if(undecided){form.stops=[];return explore()}
     const intent=result.route
     if(intent){
@@ -358,6 +360,8 @@ function retryJob() {
 function generate() {
   if(confirmRegion.value) return explore(confirmRegion.value)
   action(async()=>{
+    refreshDate()
+    if(form.start && form.start<minDate.value) throw new Error('出发日期已过，请选择今天或以后的日期（北京时间）。')
     if(!form.start || !form.budget || !form.destination.trim()) throw new Error('请补充目的地、日期和全团预算。')
     if(multi.value){
       if(new Set(form.stops.map(s=>s.city.replace(/市$/,'')).map(s=>s.trim())).size!==form.stops.length) throw new Error('行程中有重复城市，请返回调整路线。')
@@ -449,6 +453,7 @@ function resume(){
     else void router.replace({name:'start'})
   }
 }
+watch([dayIndex,plan,change,()=>locks.value.join(',')],()=>{question.value=''})
 watch([dayIndex,plan,()=>route.params.id],()=>{
   if(step.value!=='result' || route.params.id!==trip.value?.id || !plan.value) return
   const query={day:String(dayIndex.value+1),version:plan.value.id}
@@ -475,7 +480,7 @@ return {
   confirmRegion, corrections, cover, coverLoading, retryCover, current, dayHeader, dayIndex, deleteError,
   deleting, detail, draft, drawer, error, evening, example, examples,
   explore, form, generate, hasWishes, history, hotel, intro, jobId,
-  locating, locks, lodgings, matchFilter, matches, message, minDate, modes,
+  locating, locks, lodgings, matchFilter, matches, message, minDate, refreshDate, question, modes,
   openHistory, openWishes, outing, panel, parse, phase, plan, preview,
   previewName, price, progress, prompt, region, removeTrip, replaceMust, reset,
   restore, retry, retryJob, returning, reviewMust, revise, save, screen,

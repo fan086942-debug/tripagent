@@ -35,9 +35,31 @@ def _table(endpoint, coordinates, hour):
 
 def road_matrix(points: list[Place]) -> dict[tuple[str, str], int]:
     """Input order sets priority. Missing pairs should use the planner's fallback."""
-    times = amap_service.driving(points[:12])
-    if times:
+    chosen = points[:12]
+    times = amap_service.driving(chosen, partial=True)
+    if times and len(times)==len(chosen)*(len(chosen)-1):
         return times
+    fallback = _osrm(points)
+    if not times or not fallback:
+        return times or fallback
+    merged = MixedTimes(fallback)
+    merged.update(times)
+    merged.amap_pairs = frozenset(times)
+    return merged
+
+
+class MixedTimes(dict):
+    def provider_for(self, *pairs):
+        return " / ".join(sorted({"高德地图" if pair in self.amap_pairs else "OSRM" for pair in pairs}))
+
+
+def provider(times, *pairs):
+    if isinstance(times, MixedTimes):
+        return times.provider_for(*pairs)
+    return getattr(times,"provider","OSRM")
+
+
+def _osrm(points):
     endpoint = os.getenv("TRIPAGENT_OSRM_URL", _default).rstrip("/")
     if not endpoint:
         return {}

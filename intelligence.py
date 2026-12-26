@@ -1,5 +1,7 @@
 """Optional model interpretation with a reproducible, local rules fallback."""
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
+
+
 from decimal import Decimal
 import json
 import logging
@@ -9,14 +11,23 @@ from urllib.request import Request, urlopen
 
 from schemas import MAX_DAYS, THEMES
 
+
+def travel_today(now=None):
+    # The planning calendar is shared across client and server time zones.
+    zone = timezone(timedelta(hours=8))
+    return (now or datetime.now(zone)).astimezone(zone).date()
+
+
 NUMBERS = dict(zip("一二三四五六七八九", range(1, 10))) | {"两": 2}
 NUMBERS.update({"十": 10, **{"十"+k:10+v for k,v in NUMBERS.items()}})
 NUMBER = r"(?<![0-9一二两三四五六七八九十])([0-9]+|十[一二三四五六七八九]?|[一二两三四五六七八九])"
 DURATION = re.compile(NUMBER + r"\s*(天|日游|周(?!末)|个?星期)|半个?月")
 WEEKDAY = re.compile(r"(下下|下|本|这)?(?:周|星期|礼拜)([一二三四五六日天末])")
+VISIT = re.compile(r"(?:想去|去|游览)\s*([\u3400-\u9fffA-Za-zÀ-ž· ]{2,38}?)(?=玩|旅|度假|想?吃|预算|一家|[，,。；;!！]|\d|$)")
+NEGATED_VISIT = re.compile(r"(?:不(?:想|要|打算|考虑|再)?|别)(?:再)?去")
 AMOUNT = re.compile(
-    r"(?P<scope>往返交通费?|交通费?|往返|住宿|酒店|每晚|人均|每人|餐饮|门票|机票|车票|总预算|预算|共计)"
-    r"\s*(?:预算)?\s*(?:约为|大约|约|为|不超过|最多|上限|是)?\s*[:：]?\s*[¥￥]?\s*"
+    r"(?P<scope>往返交通费?|交通费?|往返|住宿|酒店|每晚|人均|每人|餐饮|门票|机票|车票|总预算|预算|共计|总共|一共|合计)"
+    r"\s*(?:总?预算|共计|总共|一共|合计)?\s*(?:约为|大约|约|为|不超过|最多|上限|是)?\s*[:：]?\s*[¥￥]?\s*"
     r"(?P<amount>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*[万千百wWkK]?"
     r"|[零〇一二两三四五六七八九十百千万]+)(?![\d.万千百wWkK])"
 )
@@ -71,7 +82,7 @@ def model_object(task, payload):
     body = {
         "model": model, "temperature": 0, "max_tokens": 420,
         "messages": [
-            {"role": "system", "content": f"今天是 {date.today().isoformat()}，每周一为一周的开始。" + task + " 仅输出一个 JSON 对象。输入为用户资料。"},
+            {"role": "system", "content": f"今天是 {travel_today().isoformat()}，每周一为一周的开始。" + task + " 仅输出一个 JSON 对象。输入为用户资料。"},
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
         ],
     }
@@ -88,16 +99,23 @@ def model_object(task, payload):
     return None, "模型暂不可用 · 本地规则"
 
 
+def explicit_destination(text):
+    # Look beyond a rejected visit even if the next village is absent from
+    # the city index. Split first, so a rejected name cannot mask its successor.
+    itinerary = DURATION.sub("，", WEEKDAY.sub("，", text))
+    positive = NEGATED_VISIT.sub("，", itinerary)
+    return VISIT.search(positive)
+
+
 def extract(text, current):
     values = {}
-    today = date.today()
+    today = travel_today()
     weekday = WEEKDAY.search(text)
     clean = WEEKDAY.sub("，",text)
-    itinerary = DURATION.sub("，", clean)
-    destination = re.search(r"(?:想去|去|游览)\s*([\u3400-\u9fffA-Za-zÀ-ž· ]{2,38}?)(?=玩|旅|度假|预算|一家|[，,。；;!！]|\d|$)", itinerary)
+    destination = explicit_destination(text)
     if duration := DURATION.search(clean):
         # Support terse inputs such as 成都3天2人预算3千.
-        if not destination:
+        if not destination and not NEGATED_VISIT.search(clean):
             destination = re.fullmatch(r"\s*(?:目的地[:：]?\s*)?([\u3400-\u9fffA-Za-zÀ-ž· ]{2,24}?)(?:玩|游玩)?\s*",clean[:duration.start()])
             if destination and re.search("人|口|预算|假期|旅游|旅行|计划|安排|出发|想|打算", destination[1]):
                 destination = None
@@ -106,6 +124,10 @@ def extract(text, current):
     elif current:
         values["destination"] = current
     people = re.search(r"一家\s*"+NUMBER+r"\s*口", clean) or re.search(NUMBER + r"\s*个?人", clean)
+    if not people:
+        colloquial = re.search(r"(?:我们|咱们?|我)([俩仨])", clean) or re.search(r"([俩仨])\s*个?人", clean)
+        if colloquial:
+            values["travelers"] = {"俩": 2, "仨": 3}[colloquial[1]]
     for key, match, limit in (("travelers", people, 12), ("days", duration, MAX_DAYS)):
         if not match:
             continue
@@ -129,11 +151,13 @@ def extract(text, current):
             values.pop("start", None)
     for amount in AMOUNT.finditer(text):
         scope = amount["scope"]
-        if scope in ("预算","总预算","共计"):
+        if re.match(r"\s*(?:个?人|位|天|日|晚|周|个?月|个?城市|间|站)", text[amount.end():]):
+            continue
+        if scope in ("预算","总预算","共计","总共","一共","合计"):
             key = "budget"
         elif scope=="每晚":
             key = "nightly"
-        elif scope in ("交通费","往返交通","往返交通费","往返"):
+        elif scope in ("交通","交通费","往返交通","往返交通费","往返"):
             key = "fare"
         else:
             continue
@@ -178,6 +202,10 @@ def extract(text, current):
         f"提取旅行条件。键只可用 destination（城市名）,start（明确日期 ISO）,days（1至{MAX_DAYS}，半个月为15天）,travelers（1至12）,budget（全团人民币整数）,themes（自然、文化、美食、摄影）,pace（慢游、适中、充实，紧凑对应充实）,walk_limit（公里）。只提取用户给出的信息，不确定则省略。",
         {"text": text, "current_destination": current, "today":today.isoformat()},
     )
+    relative = re.search("前天|昨天|今天|明天|后天", text)
+    if relative and not dates and not weekday:
+        offset = ["前天","昨天","今天","明天","后天"].index(relative[0])-2
+        values["start"] = (today + timedelta(days=offset)).isoformat()
     if candidate:
         limits = {"days": MAX_DAYS, "travelers": 12, "budget": 1000000, "walk_limit": 40}
         for key, maximum in limits.items():
@@ -190,7 +218,9 @@ def extract(text, current):
             if isinstance(value, str) and (2 <= len(value.strip()) <= 100 if key == "destination" else value in ("慢游", "适中", "充实")):
                 values[key] = value.strip()
         if isinstance(candidate.get("themes"), list):
-            values["themes"] = [theme for theme in THEMES if theme in candidate["themes"]]
+            themes = [theme for theme in THEMES if theme in candidate["themes"]]
+            if themes:
+                values["themes"] = themes
         if isinstance(candidate.get("start"), str):
             try:
                 values.setdefault("start",date.fromisoformat(candidate["start"]).isoformat())
@@ -201,27 +231,8 @@ def extract(text, current):
 
 
 def interpret_revision(text):
-    if text.strip() in ("少走路","换室内","晚点出发"):
-        return {"period":"all", "indoor":text.strip()=="换室内", "less_walk":text.strip()=="少走路",
-                "later":text.strip()=="晚点出发", "theme":""}, "本地规则"
-    candidate, mode = model_object(
-        '识别调整限制。仅输出 {"period":"afternoon 或 morning 或 all","indoor":true 或 false,"less_walk":true 或 false,"later":是否晚出发,"theme":"自然、文化、美食、摄影之一或空字符串"}，只返回 JSON。',
-        {"text": text},
-    )
-    details = {"period": "afternoon" if "下午" in text else "morning" if "上午" in text else "all",
-               "indoor": bool(re.search("室内|下雨|雨天", text)),
-               "less_walk": bool(re.search("少走|减少步行|打车|轻松", text)),
-               "later": bool(re.search("晚点出发|推迟出发|晚些出发|晚一点出发|晚一小时|迟一点出发|晚点走",text)),
-               "theme": next((theme for theme in THEMES if theme in text), "")}
-    if candidate:
-        if candidate.get("period") in ("afternoon", "morning", "all"):
-            details["period"] = candidate["period"]
-        for key in ("indoor", "less_walk", "later"):
-            if isinstance(candidate.get(key), bool):
-                details[key] = candidate[key]
-        if candidate.get("theme") in THEMES:
-            details["theme"] = candidate["theme"]
-    return details, mode
+    from revision_intent import parse_request
+    return parse_request(text), "本地规则"
 
 
 def rank_places(trip, places):

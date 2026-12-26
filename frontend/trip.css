@@ -137,3 +137,8 @@
 }
 
 .daily .timeline { animation:none }
+
+.clarify {margin-top:14px;padding:16px;border-radius:18px;background:#edf3ed;color:var(--teal);line-height:1.6}
+.clarify small {display:block;margin-top:6px}
+.clarify .quick {flex-wrap:wrap}
+.clarify .quick button {min-height:44px;background:var(--paper)}

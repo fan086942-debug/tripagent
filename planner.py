@@ -1,4 +1,7 @@
 from datetime import timedelta
+import amap_budget
+import scoring, site_groups
+from site_policy import Sites
 from collections import Counter
 from dataclasses import replace
 from functools import lru_cache
@@ -10,10 +13,13 @@ from photography import align, highlight, shot, subject
 from mobility import local_leg
 from evening import plan_evenings, night_only
 
-from intelligence import interpret_revision, rank_places
+from copy import deepcopy
+from intelligence import rank_places
+from revision_intent import Clarification, preview_meal, validate_request
 from places import Place, load_destination
 from scenic import discover, choose_days, outing_item, distance as geographic_distance
 from visits import local_pool, prepare, appeal, connections, transfer, focus, theme_weight, ordinary_park, landmark_weight
+from discovery import rural, sparse_note
 from dayplan import describe_day, remaining, short_walks
 from stays import plan_stay
 from meal_map import attach_meals
@@ -36,6 +42,16 @@ def visit_windows(visits, dates, trip):
 
 
 def schedule(trip, progress, base=None, revision=None, *, arrival_minute=0, overnight_before_transfer=False, other_cities=()):
+    with amap_budget.city(trip.destination):
+        return _schedule(trip, progress, base, revision, arrival_minute, overnight_before_transfer, other_cities)
+
+
+def _schedule(trip, progress, base, revision, arrival_minute, overnight_before_transfer, other_cities):
+    intent = {}
+    if revision:
+        intent = validate_request(revision.text, base, revision.day, revision.locks)
+        if intent.get("pick"):
+            return preview_meal(base, revision, intent)
     progress("正在查找目的地与周边地点")
     if base:
         city = base["city"]
@@ -45,6 +61,7 @@ def schedule(trip, progress, base=None, revision=None, *, arrival_minute=0, over
         city, places = load_destination(trip.destination, trip.days * (3 if trip.pace == "充实" else 2))
         with ThreadPoolExecutor(max_workers=2) as workers:
             forecast = workers.submit(travel_weather,dict(city),trip)
+            progress("正在按旅行偏好搜索地图景点")
             places = local_pool(city,places,trip)
             progress("正在查找省内和周边景点，核对往返车程")
             places = tuple(places) + discover(city, places, trip)
@@ -69,12 +86,9 @@ def schedule(trip, progress, base=None, revision=None, *, arrival_minute=0, over
                 for other in other_cities)
         ]
     outings = choose_days(city, trip, base, revision)
-    intent = {}
     if revision:
-        if revision.day > trip.days:
-            raise ValueError("调整日期超出行程。")
         target_day = base["days"][revision.day-1]
-        intent, revision_mode = interpret_revision(revision.text)
+        revision_mode = "本地规则"
         if intent["later"]:
             if target_day["items"][0]["key"] in revision.locks:
                 raise ValueError("首站已锁定，无法延后出发，已保留原行程。")
@@ -113,45 +127,77 @@ def schedule(trip, progress, base=None, revision=None, *, arrival_minute=0, over
         match = next((p for p in pool if name.casefold() == p.name.casefold()), None)
         if not match:
             raise ValueError(f"候选地点中找不到「{name}」，请核对全名、避开项或移除必去要求。")
+        if match.id.startswith("idea-"):
+            raise ValueError(f"「{name}」尚未核实位置，请补充具体地点全名或所在地区。")
         required.add(match.id)
     # Unverified template activities must not crowd out a real visit or force a transfer.
-    if not base and (city.get("template") or sum(p.latitude is not None and p.theme!="美食" for p in pool)>=trip.days*2):
+    if not base and (city.get("template") or city.get("guide") or sum(p.latitude is not None and p.theme!="美食" for p in pool)>=trip.days*2):
         pool = [p for p in pool if not p.id.startswith("idea-") or p.id in required]
+    site_relations = {}
+    if scoring.enabled() and city.get("country_code"):
+        nearby = [Place(**e["place"]) for e in city.get("excursions", [])]
+        site_relations = site_groups.build(city, [*pool, *nearby])
+    sites = Sites(site_relations)
+    if site_relations:
+        city = {**city, "site_relations":site_relations}
+        occupied = set(required)
+        for index, option in sorted(outings.items(), key=lambda kv: kv[1]["place"]["name"] not in trip.must):
+            point = option["place"]
+            pid = point["id"]
+            if not base and point["name"] not in trip.must and (pid in sites.folded or pid in sites.conflicts(occupied)):
+                outings.pop(index)
+            else:
+                occupied.add(pid)
+        sites.check(occupied, trip.days==1)
     lookup = {p.id: p for p in pool}
     ranking, mode = ([], revision_mode) if revision else rank_places(trip, pool)
     matches = {p.id:focus(p.name,p.category,p.theme) for p in pool}
-    scores = {p.id: appeal(p,city)+theme_weight(p,trip) for p in pool}
+    if site_relations:
+        for p in pool:
+            if not matches[p.id][0] and not ordinary_park(p) and p.theme!="美食":
+                if re.search("壁画|宗祠|书院|古镇|古桥|寺$|桥$|厅$|古城|宫殿|宫$|坛$|遗产",p.name):
+                    matches[p.id] = ("文化",36,"参观传统建筑与人文景观")
+                elif re.search("瀑布|草原|峡谷|湿地|梯田|雪山|竹林|桦林|峰$|湖$|溪$|山谷|园$",p.name):
+                    matches[p.id] = ("自然",34,"欣赏山水或园林景观")
+    c1 = scoring.enabled() and bool(city.get("country_code"))
+    record = c1 or scoring.mode()=="shadow"
+    weights = scoring.weights()
+    scores = {p.id: appeal(p,city)+theme_weight(p,trip) for p in pool if not c1 or p.theme=="美食"}
     interests = set(trip.themes) & {"自然","文化"}
     roads = connections(city,pool,trip)
     legs = {}
     fixed = {}
     previous = {}
     if revision:
+        movable = set(intent.get("keys", []))
+        if intent.get("fixed_meal"):
+            movable.add(intent["fixed_meal"])
         for day in base["days"]:
             for item in day["items"]:
                 key = item["key"]
                 previous[key] = item
                 if (day["day"] != revision.day or key in revision.locks or
-                        (not intent["later"] and (day["day"] in outings or
-                         intent["period"] not in ("all", item["period"]) or item["place"]["id"] in required))):
+                        (not intent["later"] and (key not in movable or item["place"]["id"] in required))):
                     fixed[key] = item
-        if set(revision.locks) - previous.keys():
-            raise ValueError("锁定的活动已失效，请重新打开行程。")
-        if intent["indoor"] and revision.text.strip()=="换室内":
-            for item in target_day["items"]:
-                if item["place"]["indoor"] and item["period"]!="lunch":
-                    fixed[item["key"]] = item
-            if all(i["key"] in fixed or i["period"]=="lunch" for i in target_day["items"]):
-                raise ValueError("没有可替换的未锁定户外景点，已保留原行程。")
         if len(fixed) == len(previous):
-            raise ValueError("该时段全部锁定或属于必去地点，请更换时段或解除锁定。")
+            raise Clarification("该时段全部锁定或属于必去地点。要调整其他时段吗？")
     progress("正在安排每天的路线")
     rich = bool(city.get("country_code"))
+    if c1 and not base:
+        # Remove generic exercise facilities only when a real alternative exists.
+        leisure = {p.id for p in pool if p.id not in required and p.theme!="美食"
+                   and re.search("(?:健身|社区|街心|口袋|体育)公园$",p.name)}
+        if leisure and any(p.id not in leisure and p.latitude is not None and p.theme!="美食" for p in pool):
+            pool = [p for p in pool if p.id not in leisure]
     night_ids = {p.id for p in pool if night_only(p)}
     night_must = required & night_ids
     required -= night_must
     visits = [p for p in pool if p.theme != "美食" and not p.id.startswith("flex-") and p.id not in night_ids]
     meals = [p for p in pool if p.theme == "美食" and p.id not in night_ids]
+    pinned = required | night_must | {item["place"]["id"] for item in fixed.values()} | {o["place"]["id"] for o in outings.values()}
+    if site_relations:
+        sites.check(pinned)
+        visits = [p for p in visits if p.id not in sites.folded or p.id in pinned or p.id==intent.get("target_id") or intent.get("later")]
     local_dates = [date for index,date in enumerate(suns,1) if index not in outings]
     windows = visit_windows(visits,local_dates,trip)
     real = len(windows)
@@ -167,6 +213,10 @@ def schedule(trip, progress, base=None, revision=None, *, arrival_minute=0, over
             raise ValueError(f"必去地点「{lookup[pid].name}」在出行期间闭馆。")
 
     def experience(p):
+        if c1 and rural(city) and p.name.endswith("桥"):
+            return "桥梁"
+        if c1 and re.search("博物馆|博物館|博物院|museum",p.name,re.I):
+            return "展馆"
         for label,pattern in (("历史纪念","纪念馆|故居|旧址"),("展馆","博物|图书馆|展馆|美术馆|艺术馆|科技馆|展覽|博物館"),
                               ("宗教建筑","寺|教堂|神社"),("山水","山公园|湿地|森林|风景区|湖畔"),
                               ("园林","公园|花园|公園|植物园"),
@@ -193,6 +243,29 @@ def schedule(trip, progress, base=None, revision=None, *, arrival_minute=0, over
             bonus += pick["score"]-profile[0] if pick else -35
         return bonus,advice
 
+    profiles = {}
+    themes = (intent["theme"],) if intent.get("theme") else trip.themes
+    if record:
+        parts_count = Counter(r["root"] for r in site_relations.values()
+                              if r["role"] in ("child", "independent") and not r["parent_missing"])
+        for p in pool:
+            if p.theme == "美食":
+                continue
+            role = site_relations.get(p.id, {}).get("role")
+            profile = scoring.profile(p,city,landmarks.get(p.id,0),role,p.id in parks,weights,has_parts=parts_count[p.id]>=2)
+            profiles[p.id] = profile
+            if c1:
+                # Non-daytime suggestions use only static evidence, centered at neutral.
+                scores[p.id] = sum(s["contribution"] for s in profile.values()) - (
+                    weights["prominence"] + weights["quality"])/2
+
+    @lru_cache(maxsize=8192)
+    def slot_score(pid,date,start):
+        place = lookup[pid]
+        parts, advice = scoring.slot(place, themes, matches[pid], photos.get(pid),
+                                     start, suns[date], hours_for(place,date.weekday()), weights)
+        return profiles[pid] | parts, advice
+
     def try_day(states, d, date, times, lunch_slot, rest=None):
         """Build a whole day transactionally; failed attempts consume no places or money."""
         for slot, target in enumerate(times):
@@ -203,12 +276,20 @@ def schedule(trip, progress, base=None, revision=None, *, arrival_minute=0, over
             elif intent.get("later"):
                 candidates = [lookup[previous[key]["place"]["id"]]]
             elif slot == lunch_slot:
-                candidates = meals
+                if intent.get("fixed_meal"):
+                    candidates = [m for m in meals if not m.id.startswith("meal-") and
+                                  m.name != previous[key]["place"]["name"]]
+                else:
+                    candidates = meals
+            elif intent.get("target_id"):
+                candidates = [p for p in visits if p.id==intent["target_id"]]
             elif slot == 0 and rest:
                 candidates = [rest]
             else:
                 candidates = visits
             expanded = []
+            next_fixed = next((fixed[f"{d+1}-{n}"]["place"]["id"] for n in range(slot+1,len(times))
+                               if f"{d+1}-{n}" in fixed), None)
             rejected = set()
             for score, route, used, low, high, walked in states:
                 last = route[-1] if slot else None
@@ -219,11 +300,22 @@ def schedule(trip, progress, base=None, revision=None, *, arrival_minute=0, over
                                  if it["place"]["id"] in groups)
                 seen_interests = {matches[pid][0] for pid in used if pid in groups} if interests else set()
                 generic_lunch = False
+                siblings = []
+                blocked = sites.conflicts(used | pinned, [it["place"]["id"] for it in today]) if site_relations else ()
+                if site_relations and not locked:
+                    # Reserve later fixed stops on the same day before expanding this slot.
+                    for k,row in fixed.items():
+                        if k.startswith(f"{d+1}-") and k != key:
+                            blocked.update(sites.conflicts((), [row["place"]["id"]]))
                 for p in candidates:
                     if p.id in used or date.weekday() in p.closed:
                         continue
                     if not locked:
-                        if p.id in reserved or (intent.get("indoor") and slot!=lunch_slot and not p.indoor):
+                        if p.id in blocked and (p.id not in pinned or any(
+                                sites.root(it["place"]["id"])==sites.root(p.id) for it in today)):
+                            continue
+                        if p.id in reserved or (slot!=lunch_slot and (
+                                (intent.get("indoor") and not p.indoor) or (intent.get("outdoor") and p.indoor))):
                             continue
                         if (key in previous and previous[key]["place"]["id"] == p.id and slot!=lunch_slot
                                 and not (intent["later"] or intent["less_walk"])):
@@ -290,6 +382,9 @@ def schedule(trip, progress, base=None, revision=None, *, arrival_minute=0, over
                             continue
                         start = min(fits)
                     end = start + p.minutes
+                    if revision and d+1==revision.day and not intent["later"] and end+20>target_day["dinner"]["start"]:
+                        rejected.add("晚餐时间冲突")
+                        continue
                     if start < earliest or end > 1140 or (rich and slot==lunch_slot and start>825):
                         rejected.add("开放时间或交通衔接冲突")
                         continue
@@ -299,40 +394,76 @@ def schedule(trip, progress, base=None, revision=None, *, arrival_minute=0, over
                     if new_high > trip.budget - (trip.fare or 0):
                         rejected.add("全团预算不足")
                         continue
-                    value = 1000 * (p.id in required) + 12 * (p.theme=="美食" and "美食" in trip.themes)
-                    value += scores[p.id]
-                    # When choices are scarce, visit a closing site before one
-                    # that can still be scheduled on a later day.
-                    if not base and real <= local_days*2 and p.id in windows and date != local_dates[-1]:
-                        if windows[p.id][-1] == date:
-                            value += 100
-                    tag,_,why = matches.get(p.id,("",0,""))
+                    parts = None
+                    if record and p.id in groups:
+                        static, advice = slot_score(p.id,date,start)
+                        detour = None
+                        if origin and next_fixed:
+                            matrix = (roads.get((origin.id,p.id)), roads.get((p.id,next_fixed)),
+                                      roads.get((origin.id,next_fixed)))
+                            if all(matrix):
+                                detour = max(0,matrix[0]+matrix[1]-matrix[2])
+                        group = groups[p.id]
+                        tag = matches[p.id][0]
+                        parts = dict(static, route=scoring.route_signal(leg,detour,weights),
+                                     diversity=scoring.diversity_signal(group,prior,recent[group],
+                                                                         len(themes)==1 and tag in themes,weights,
+                                                                         tag in covered and bool(interests-covered)))
+                        if tag in themes:
+                            parts["interest"] = scoring.contextual_interest(
+                                parts["interest"], tag not in seen_interests and tag not in covered,
+                                tag in covered and len(interests)>1 and group in prior, weights)
+                    use_score = c1 and parts is not None
+                    if use_score:
+                        # All-neutral evidence contributes zero. This keeps optional
+                        # stops comparable as each dimension is disabled in replay.
+                        value = sum(s["contribution"] for s in parts.values()) - sum(weights.values())/2
+                        # Prioritize one verified local landmark before a route fills
+                        # with nearby minor venues. This scales with the active weight.
+                        if (parts["prominence"]["raw"]["matched_title"] and not any(
+                                it.get("score_detail",{}).get("prominence",{}).get("raw",{}).get("matched_title")
+                                for it in today)):
+                            extra_prominence = weights["prominence"] * .55
+                            signal = parts["prominence"]
+                            parts["prominence"] = dict(signal, raw=dict(signal["raw"],first_daily_bonus=extra_prominence))
+                            value += extra_prominence
+                        repeats = prior.count(group)
+                    else:
+                        value = 1000 * (p.id in required) + 12 * (p.theme=="美食" and "美食" in trip.themes)
+                        value += scores[p.id]
+                        # When choices are scarce, visit a closing site before one
+                        # that can still be scheduled on a later day.
+                        if not base and real <= local_days*2 and p.id in windows and date != local_dates[-1]:
+                            if windows[p.id][-1] == date:
+                                value += 100
+                        tag,_,why = matches.get(p.id,("",0,""))
+                        if rich and p.id in groups:
+                            value += landmarks[p.id]
+                            if p.id in major and not (major & used) and (trip.days>1 or not interests or tag in interests):
+                                value += 26
+                            if p.id in long_stops:
+                                # A half-day visit replaces a second typical short stop.
+                                value += min(38, (p.minutes-90)*.5)
+                            if p.id in parks:
+                                value -= 22 * sum(it["place"]["id"] in parks for it in today)
+                        if rich and tag in interests and tag not in seen_interests:
+                            value += 50 if p.id not in parks else 24
+                        if tag in interests and (not rich or p.id not in parks):
+                            value += 12 if len(interests)==1 else 0
+                            if tag not in covered:
+                                value += 40 if len(interests)>1 else 20
+                        advice = ""
+                        if rich and p.id in groups:
+                            bonus,advice = timing(p.id,date,start)
+                            if "美食" in trip.themes and re.search("民街|巴扎|小吃街|美食街",p.name):
+                                bonus += 16 if start>=900 else 5
+                            repeats = prior.count(groups[p.id])
+                            value += bonus - repeats*26
+                            if interests and groups[p.id] in ("宗教建筑","历史纪念","展馆","园林","街区"):
+                                value -= 17 * recent[groups[p.id]]
+                            if suns[date].get("rain",0)>=65:
+                                value += 9 if p.indoor else -7
                     if rich and p.id in groups:
-                        value += landmarks[p.id]
-                        if p.id in major and not (major & used) and (trip.days>1 or not interests or tag in interests):
-                            value += 26
-                        if p.id in long_stops:
-                            # A half-day visit replaces a second typical short stop.
-                            value += min(38, (p.minutes-90)*.5)
-                        if p.id in parks:
-                            value -= 22 * sum(it["place"]["id"] in parks for it in today)
-                    if rich and tag in interests and tag not in seen_interests:
-                        value += 50 if p.id not in parks else 24
-                    if tag in interests and (not rich or p.id not in parks):
-                        value += 12 if len(interests)==1 else 0
-                        if tag not in covered:
-                            value += 40 if len(interests)>1 else 20
-                    advice = ""
-                    if rich and p.id in groups:
-                        bonus,advice = timing(p.id,date,start)
-                        if "美食" in trip.themes and re.search("民街|巴扎|小吃街|美食街",p.name):
-                            bonus += 16 if start>=900 else 5
-                        repeats = prior.count(groups[p.id])
-                        value += bonus - repeats*26
-                        if interests and groups[p.id] in ("宗教建筑","历史纪念","展馆","园林","街区"):
-                            value -= 17 * recent[groups[p.id]]
-                        if suns[date].get("rain",0)>=65:
-                            value += 9 if p.indoor else -7
                         if not base and p.id not in required:
                             if groups[p.id] in ("宗教建筑","历史纪念") and repeats:
                                 continue
@@ -344,50 +475,71 @@ def schedule(trip, progress, base=None, revision=None, *, arrival_minute=0, over
                                 # Optional stops must earn the extra travel and time.
                                 spent = end-today[0]["start"]
                                 if (spent > (495 if trip.pace=="充实" else 465)
-                                    or leg["minutes"]>50 or value-leg["minutes"]*.25 < (9 if len(prior)==3 else 3)):
+                                    or leg["minutes"]>50 or (value if use_score else value-leg["minutes"]*.25) < (9 if len(prior)==3 else 3)):
                                     continue
                             if prior and leg["minutes"]>65:
                                 continue
                             if len(prior)>=1 and slot<lunch_slot and p.minutes>=85:
                                 continue
-                    if rich and slot==0 and p.latitude is not None:
-                        value -= min(12, geographic_distance(city,vars(p))*.8)
-                    if rich and slot>1 and p.indoor and end>1020:
-                        value -= 22
-                    if rich and slot>=2 and p.category in ("观景台","广场","古城","步行街"):
-                        value += 6
-                    if rich and leg:
-                        value -= leg["minutes"]*.21
-                        if origin.latitude is not None and p.latitude is not None:
-                            # Travel time already carries the main detour cost.
-                            value -= min(14,geographic_distance(vars(origin),vars(p))*1.4)
-                        if slot == lunch_slot:
-                            value -= max(0, start-earliest-20)*.12
-                    if rich and "日落" in p.name and start<930:
-                        value -= 25
-                    if intent.get("theme"):
-                        value += 55 * ((tag or p.theme)==intent["theme"])
-                    if slot > 1 and route[-slot]["place"]["category"] == p.category:
-                        value -= 8
-                    if p.theme in ("摄影","美食") and p.theme in trip.themes and not any(entry["place"]["theme"] == p.theme for entry in route):
-                        value += 10
-                    value += 4 * (p.id in ranking) - (leg["minutes"] / 8 if leg and not rich else 0)
-                    value -= distance * (60 if intent.get("less_walk") else 4 if trip.pace == "慢游" else .4)
-                    value -= new_high / trip.budget
-                    reason = "结合相邻地点与可用时段安排"
-                    if p.id in required:
-                        reason = "你指定的必去地点"
-                    elif photos.get(p.id):
-                        reason = "摄影偏好 · 结合取景题材与可用光线安排"
-                    elif p.id in major:
-                        reason = "当地代表景点 · 已结合游览时长和沿途交通安排"
-                    elif tag in interests:
-                        reason = f"{tag}偏好 · {why}"
-                    elif p.theme in ("摄影","美食") and p.theme in trip.themes:
-                        reason = f"符合你的{p.theme}偏好"
+                    if use_score:
+                        reason = scoring.explain(parts)
+                        # A long visit occupies up to two 90-minute slots.
+                        # Compare equal time budgets, without adding a landmark bonus.
+                        if p.minutes >= 135:
+                            value *= min(2, p.minutes/90)
+                        # Feasibility priorities are separate from recommendation evidence.
+                        if p.id in required:
+                            value += 1000
+                            reason = "你指定的必去地点"
+                        if not base and real <= local_days*2 and p.id in windows and date != local_dates[-1]:
+                            if windows[p.id][-1] == date:
+                                value += 100
+                        if intent.get("less_walk"):
+                            value -= distance * 60
+                    else:
+                        if rich and slot==0 and p.latitude is not None:
+                            value -= min(12, geographic_distance(city,vars(p))*.8)
+                        if rich and slot>1 and p.indoor and end>1020:
+                            value -= 22
+                        if rich and slot>=2 and p.category in ("观景台","广场","古城","步行街"):
+                            value += 6
+                        if rich and leg:
+                            value -= leg["minutes"]*.21
+                            if origin.latitude is not None and p.latitude is not None:
+                                # Travel time already carries the main detour cost.
+                                value -= min(14,geographic_distance(vars(origin),vars(p))*1.4)
+                            if slot == lunch_slot:
+                                value -= max(0, start-earliest-20)*.12
+                        if rich and "日落" in p.name and start<930:
+                            value -= 25
+                        if intent.get("theme"):
+                            value += 55 * ((tag or p.theme)==intent["theme"])
+                        if slot > 1 and route[-slot]["place"]["category"] == p.category:
+                            value -= 8
+                        if p.theme in ("摄影","美食") and p.theme in trip.themes and not any(entry["place"]["theme"] == p.theme for entry in route):
+                            value += 10
+                        value += 4 * (p.id in ranking) - (leg["minutes"] / 8 if leg and not rich else 0)
+                        value -= distance * (60 if intent.get("less_walk") else 4 if trip.pace == "慢游" else .4)
+                        value -= new_high / trip.budget
+                        reason = "结合相邻地点与可用时段安排"
+                        if p.id in required:
+                            reason = "你指定的必去地点"
+                        elif photos.get(p.id):
+                            reason = "摄影偏好 · 结合取景题材与可用光线安排"
+                        elif p.id in major:
+                            reason = "当地代表景点 · 已结合游览时长和沿途交通安排"
+                        elif tag in interests:
+                            reason = f"{tag}偏好 · {why}"
+                        elif p.theme in ("摄影","美食") and p.theme in trip.themes:
+                            reason = f"符合你的{p.theme}偏好"
                     item = {"key": key, "period": "morning" if slot < lunch_slot else "lunch" if slot == lunch_slot else "afternoon",
                             "start": start, "end": end, "place": vars(p), "leg": leg,
                             "reason": locked["reason"] if locked else reason}
+                    if parts and not locked:
+                        if use_score:
+                            item["selection_value"] = round(value,4)
+                        item["score_detail"] = parts
+                        siblings.append((value, item))
                     if advice:
                         item["timing"] = advice
                     if locked and d+1 != revision.day:
@@ -395,6 +547,12 @@ def schedule(trip, progress, base=None, revision=None, *, arrival_minute=0, over
                     elif p.id.startswith("flex-"):
                         item["flexible"] = True
                     expanded.append((score + value, route + [item], used | {p.id}, new_low, new_high, distance))
+                if siblings:
+                    top = sorted(siblings, key=lambda entry:-entry[0])[:3]
+                    for _, item in siblings:
+                        item["score_alternatives"] = [
+                            dict(id=other["place"]["id"], value=round(value,3))
+                            for value,other in top if other is not item][:2]
             if not expanded:
                 return [], "、".join(sorted(rejected)) or "可选地点不足"
             expanded.sort(key=lambda state: -state[0])
@@ -459,6 +617,10 @@ def schedule(trip, progress, base=None, revision=None, *, arrival_minute=0, over
                     if not result:
                         break
                 cost = max(0,n-2)*(5 if trip.pace=="充实" else 10)
+                if c1:
+                    # After the two core visits, require enough value to
+                    # justify the time a third/fourth stop takes away.
+                    cost = max(0,n-2)*(10 if trip.pace=="充实" else 14)
                 quality = result[0][0]-cost
                 if not best_day or quality>=best_day[0]:
                     best_day = quality,result,n,attempt
@@ -511,12 +673,19 @@ def schedule(trip, progress, base=None, revision=None, *, arrival_minute=0, over
         and (city.get("guide") or not item["place"]["id"].startswith("idea-"))
         for item in route
     ):
+        if note := sparse_note(city,0,trip.days):
+            raise ValueError(note)
         raise ValueError("未找到可在本次行程中游览的景点，请核对目的地或补充附近景点名称。")
+    if not revision:
+        count = sum(i["period"]!="lunch" and not i.get("flexible")
+                    and not i["place"]["id"].startswith(("idea-","flex-","meal-")) for i in route)
+        if note := sparse_note(city,count,trip.days):
+            adjustments[1] = (adjustments.get(1,"")+" "+note).strip()
     days = []
     for d in range(trip.days):
         items = [item for item in route if item["key"].startswith(f"{d+1}-")]
         if revision and d+1 != revision.day:
-            days.append(base["days"][d])
+            days.append(deepcopy(base["days"][d]))
             continue
         days.append({"day": d + 1, "date": str(trip.start + timedelta(days=d)), "items": items,
                      "outing": outings.get(d+1),
@@ -524,6 +693,8 @@ def schedule(trip, progress, base=None, revision=None, *, arrival_minute=0, over
         if d+1 in adjustments:
             days[-1]["adjustment"] = adjustments[d+1]
         describe_day(days[-1], city, trip)
+        if site_relations:
+            sites.annotate(days[-1], lookup)
         if intent.get("later") and d+1 in outings and (days[-1]["return_at"]>1200 or days[-1]["lunch"]["start"]>825):
             raise ValueError("延后出发将影响午餐或返程，已保留原行程。")
         when = trip.start + timedelta(days=d)
@@ -532,8 +703,8 @@ def schedule(trip, progress, base=None, revision=None, *, arrival_minute=0, over
             items[0]["timing"] = preference(Place(**items[0]["place"]),items[0]["start"],items[0]["end"],suns[when])[1]
         if "摄影" in trip.themes:
             highlight(days[-1])
-    if rich:
-        short_walks(days,pool,scores,trip,revision)
+    if rich and not revision:
+        short_walks(days,sites.extras(days,pool,night_must),scores,trip,revision)
     unknown = any(not i["place"]["price"] or (i["leg"] and not i["leg"]["price"]) for i in route)
     changes = []
     if revision:
@@ -549,17 +720,70 @@ def schedule(trip, progress, base=None, revision=None, *, arrival_minute=0, over
         if not changes:
             raise ValueError("未找到符合要求的不同安排，已保留原行程。")
     progress("正在分配预算，比较晚餐后和次日出发的住宿位置")
-    if overnight_before_transfer:
+    if revision and not intent["later"]:
+        from revision_intent import preserve_surroundings
+        stay_plan = preserve_surroundings(base, edited, fixed, trip, intent)
+    elif overnight_before_transfer:
         # The next morning starts here, not at the first sight of the next city.
         checkout = {"items": [], "outing": True}
         stay_plan = plan_stay(city, days + [checkout], trip.model_copy(update={"days": trip.days+1}), base)
     else:
         stay_plan = plan_stay(city,days,trip,base)
-    attach_meals(city,days,stay_plan,trip,revision,base)
-    plan_evenings(days,city,pool,scores,trip,stay_plan,night_must,revision)
+    if not revision or intent["later"]:
+        attach_meals(city,days,stay_plan,trip,revision,base)
+        plan_evenings(days,city,sites.extras(days,pool,night_must),scores,trip,stay_plan,night_must,revision)
+    if site_relations:
+        occupied = []
+        for day in days:
+            ids = [i["place"]["id"] for i in day["items"]]
+            if night := day.get("evening",{}).get("place"):
+                ids.append(night["id"])
+            sites.check(ids, same_day=True)
+            occupied.extend(ids)
+        sites.check(occupied)
+    if "discovery" in city:
+        # A revision can share the original city object. Do not mutate its trace.
+        trace = scheduling_trace(places, pool, days, night_ids, windows, local_dates, trip, city.get("excursions", ()), sites.folded)
+        city = {**city, "discovery": {**city["discovery"], "schedule": trace}}
     return {"city": city, "days": days, "catalog": [vars(p) for p in places], "mode": mode,
             "stay_plan":stay_plan,
             "alternatives":remaining(days,city,pool,scores,trip),
             "cost": None if unknown else [low, high], "changes": changes,
             "locks": revision.locks if revision else [], "day": revision.day if revision else 1}
 
+
+
+def scheduling_trace(places, pool, days, night_ids, windows, local_dates, trip, excursions=(), folded=()):
+    """Classify daytime candidates without guessing why a feasible place lost."""
+    selected = {i["place"]["id"] for d in days for i in d["items"]
+                if i["period"] != "lunch" and not i.get("flexible")}
+    available = {p.id for p in pool}
+    reasons = {}
+    for p in places:
+        if p.theme == "美食" or p.id.startswith(("idea-", "flex-")):
+            continue
+        if p.id in selected:
+            reason = "scheduled"
+        elif p.id not in available:
+            reason = "excluded"
+        elif p.id in folded:
+            reason = "folded_into_site"
+        elif p.id in night_ids:
+            reason = "night_only"
+        elif not local_dates:
+            reason = "outing_days"
+        elif p.id not in windows:
+            reason = "budget" if p.price and p.price[1]*trip.travelers > trip.budget-(trip.fare or 0) else "no_window"
+        else:
+            reason = "eligible_not_selected"
+        reasons[p.id] = reason
+    # Names, IDs and sources live in catalog / excursions. These status arrays
+    # align by position even if a provider reused an ID.
+    catalog = ["meal" if p.theme == "美食" else
+               "flex" if p.id.startswith("flex-") else
+               "unlocated" if p.latitude is None or p.longitude is None or p.id.startswith("idea-")
+               else reasons[p.id] for p in places]
+    nearby = ["scheduled" if item["place"]["id"] in selected else "outing_not_selected"
+              for item in excursions]
+    return dict(counts=dict(Counter(reasons.values())), by_id=reasons, daytime_stops=len(selected),
+                catalog_status=catalog, catalog_counts=dict(Counter(catalog)), excursion_status=nearby)

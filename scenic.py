@@ -6,11 +6,12 @@ from pathlib import Path
 
 from map_search import regional_search, search_places
 from places import Place, landmark_kind, infrastructure
-from routing import road_matrix
+from routing import road_matrix, provider
 import amap_service
 from boundaries import within_area
 from mobility import outing_transport
 from photography import subject
+from site_rules import non_visit
 
 CATALOG = json.loads(Path(__file__).with_name("nature_catalog.json").read_text(encoding="utf-8"))
 
@@ -22,15 +23,19 @@ def distance(city, row):
 
 
 def discover(city, places, trip):
+    from discovery import local_radius
     if "latitude" not in city:
         return ()
     province = city.get("province") or ""
     regional = regional_search(city["latitude"], city["longitude"], province)
     rows = [row for row in CATALOG if row["province"] in province or distance(city, row) <= 180 or row["name"] in trip.must]
     curated = {row["name"] for row in rows}
+    rows.extend(city.pop("_nearby_leads",{}).values())
     rows.extend(regional)
-    known = {p.name for p in places}
+    known = {p.name for p in places if p.latitude is not None and p.longitude is not None}
     for name in dict.fromkeys(trip.must):
+        if non_visit(name) and name not in known:
+            raise ValueError(f"「{name}」是配套设施，请改填要参观的地点全名。")
         if name in known or any(row["name"] == name for row in rows):
             continue
         try:
@@ -46,7 +51,7 @@ def discover(city, places, trip):
     candidates = {}
     for row in rows:
         name = row["name"]
-        if infrastructure(name) or name in candidates or name in known or any(s in name for s in trip.avoid):
+        if non_visit(name) or infrastructure(name) or name in candidates or name in known or any(s in name for s in trip.avoid):
             continue
         if not within_area(city, row["latitude"], row["longitude"], country=row.get("country_code"),
                            province=row.get("province")):
@@ -67,7 +72,7 @@ def discover(city, places, trip):
     if not ordered:
         return ()
     center = Place("center",city["name"],"城市","",False,city["latitude"],city["longitude"],0,None,(),None,"GeoNames",None,None)
-    points = [Place(f"out-{i}", r["name"],r["kind"],"自然",False,r["latitude"],r["longitude"],
+    points = [Place(f"out-{i}", r["name"],r["kind"],r.get("theme","自然"),r.get("indoor",False),r["latitude"],r["longitude"],
                     240,None,(),None,r["source"],r["source_url"],None) for i,r in enumerate(ordered)]
     routes = road_matrix([center, *points])
     options = []
@@ -76,16 +81,18 @@ def discover(city, places, trip):
         out = routes.get(("center",point.id))
         back = routes.get((point.id,"center"))
         routed = bool(out and back)
+        if row.get("nearby_id") and not routed and point.name not in trip.must:
+            continue
         if not routed:
             out = back = ceil(30 + row["km"] * 2)
-        if not row["curated"] and (max(out,back) < 25 or row["km"] < 5 or
+        if row["km"] <= local_radius(city) and not row["curated"] and (max(out,back) < 25 or row["km"] < 5 or
                                    (row.get("tourism")=="viewpoint" and routed and max(out,back)<=50)):
             if row.get("tourism") in ("viewpoint","attraction") or point.name in trip.must:
                 local.append(replace(point, minutes=55, category="观景台" if row.get("tourism")=="viewpoint" else point.category))
             continue
         travel = outing_transport(trip, row["km"], out, back, routed)
-        if routed and getattr(routes,"provider",None):
-            travel["transport_note"]=travel["transport_note"].replace("OSRM",routes.provider)
+        if routed:
+            travel["transport_note"]=travel["transport_note"].replace("OSRM",provider(routes,("center",point.id),(point.id,"center")))
         # Expand the radius only where the two road directions are available.
         # A short outbound drive alone cannot justify an exhausting return.
         limit = 110 if trip.pace == "慢游" else (180 if routed else 150)
@@ -118,7 +125,9 @@ def choose_days(city, trip, base, revision):
     chosen = list(required)
     nature = "自然" in trip.themes or ("摄影" in trip.themes and "文化" not in trip.themes)
     if available > len(chosen) and (nature or (not trip.themes and trip.days >= 2)):
-        eligible = [r for r in options if r["auto"] and r not in chosen]
+        eligible = [r for r in options if r["auto"] and r not in chosen
+                    and (not trip.themes or r["place"].get("theme","自然") in trip.themes
+                         or "摄影" in trip.themes)]
         def outing_rank(r):
             p = r["place"]
             photo = subject(p["name"],p["category"],False) if "摄影" in trip.themes else None

@@ -5,15 +5,24 @@ import math
 import os
 import re
 import time
-from functools import lru_cache
+import sqlite3
+import socket
+import ssl
+from datetime import datetime, timedelta, timezone
+from contextlib import closing, contextmanager
+from collections import OrderedDict
 from hashlib import sha256
 from http.client import HTTPException
 from pathlib import Path
 from threading import Lock
 from urllib.parse import urlencode
+from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
+import amap_budget
+import amap_disk
 from boundaries import country_at, province_at, within_area
+from site_rules import VENUE, folded, non_visit
 
 log = logging.getLogger("tripagent.amap")
 KEY_FILE = Path(__file__).with_name("data") / "amap.key"
@@ -22,7 +31,142 @@ _blocked = {}
 _last = 0.
 
 
+QUOTA_DB = KEY_FILE.with_name("amap-usage.sqlite3")
+
+
+def _today():
+    return datetime.now(timezone(timedelta(hours=8))).date().isoformat()
+
+
+def _daily_limit():
+    return max(0, int(os.getenv("TRIPAGENT_AMAP_DAILY_LIMIT", "50")))
+
+
+def _pace(db):
+    """Serialize starts across processes using only the shared ledger clock."""
+    global _last
+    qps = max(1, min(3, int(os.getenv("TRIPAGENT_AMAP_QPS", "3"))))
+    # Leave headroom for process scheduling after the pacing clock advances.
+    interval = max(.35, 1 / qps) + .15
+    db.execute("CREATE TABLE IF NOT EXISTS pace(id INTEGER PRIMARY KEY, stamp REAL NOT NULL)")
+    row = db.execute("SELECT stamp FROM pace WHERE id=1").fetchone()
+    # A backwards wall-clock adjustment may add one interval, never an unbounded wait.
+    elapsed = min(time.monotonic() - _last, time.time() - row[0] if row else interval)
+    if elapsed < interval:
+        time.sleep(interval - max(0, elapsed))
+    db.execute("INSERT OR REPLACE INTO pace VALUES(1,?)", (time.time(),))
+    _last = time.monotonic()
+
+
+@contextmanager
+def _ledger():
+    QUOTA_DB.parent.mkdir(exist_ok=True)
+    with closing(sqlite3.connect(QUOTA_DB, timeout=1)) as db, db:
+        # Preserve totals from before the per-endpoint ledger was introduced.
+        db.execute("CREATE TABLE IF NOT EXISTS usage(day TEXT PRIMARY KEY, calls INTEGER NOT NULL)")
+        db.execute("""CREATE TABLE IF NOT EXISTS endpoints(
+            day TEXT, path TEXT, calls INTEGER NOT NULL DEFAULT 0, exhausted INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(day, path))""")
+        yield db
+
+
+def _reserve(path="other", *, pace=False):
+    """Debit before sending. Counters survive restarts, failed requests and multiple workers."""
+    try:
+        limit = _daily_limit()
+        if path == "v3/distance":
+            limit -= amap_budget.hospitality_reserve()
+        if limit <= 0:
+            return False
+        with _ledger() as db:
+            db.execute("BEGIN IMMEDIATE")
+            day = _today()
+            if db.execute("SELECT 1 FROM endpoints WHERE day=? AND path=? AND exhausted=1",
+                          (day, path)).fetchone():
+                return False
+            preview = amap_budget.is_preview()
+            if preview:
+                cap = int(os.getenv("TRIPAGENT_AMAP_PREVIEW_LIMIT", "5"))
+                db.execute("CREATE TABLE IF NOT EXISTS previews(day TEXT PRIMARY KEY, calls INTEGER NOT NULL)")
+                row = db.execute("SELECT calls FROM previews WHERE day=?", (day,)).fetchone()
+                if (row[0] if row else 0) >= cap:
+                    return False
+            result = db.execute(
+                "INSERT INTO usage VALUES (?, 1) ON CONFLICT(day) DO UPDATE "
+                "SET calls=calls+1 WHERE calls < ?", (day, limit))
+            if not result.rowcount:
+                return False
+            db.execute("INSERT INTO endpoints(day,path,calls) VALUES(?,?,1) "
+                       "ON CONFLICT(day,path) DO UPDATE SET calls=calls+1", (day, path))
+            if preview:
+                db.execute("INSERT INTO previews VALUES(?,1) ON CONFLICT(day) DO UPDATE SET calls=calls+1",
+                           (day,))
+        # Durable quota commits can be slow. Only start the shared dispatch
+        # clock after that commit, without holding a write lock on the ledger.
+        if pace:
+            clock = QUOTA_DB.with_suffix(".pace.sqlite3")
+            with closing(sqlite3.connect(clock,timeout=2)) as gate, gate:
+                # Ephemeral scheduling state, never the durable quota database.
+                gate.execute("PRAGMA synchronous=OFF")
+                gate.execute("BEGIN IMMEDIATE")
+                _pace(gate)
+            if day != _today():
+                return False
+        return True
+    except (sqlite3.Error, OSError, ValueError, OverflowError):
+        log.warning("AMap budget unavailable, skipping request")
+        return False
+
+
+def _exhausted(path):
+    try:
+        with _ledger() as db:
+            db.execute("INSERT INTO endpoints(day,path,exhausted) VALUES(?,?,1) "
+                       "ON CONFLICT(day,path) DO UPDATE SET exhausted=1", (_today(), path))
+    except (sqlite3.Error, OSError):
+        log.warning("AMap daily cooldown unavailable")
+
+
+def usage_today():
+    if not QUOTA_DB.exists():
+        return dict(attempts=0, endpoints={}, exhausted=[])
+    # A matrix preflight must not write to or migrate the ledger.
+    with closing(sqlite3.connect(QUOTA_DB.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+        day = _today()
+        db.execute("BEGIN")
+        total = db.execute("SELECT calls FROM usage WHERE day=?", (day,)).fetchone()
+        rows = []
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='endpoints'").fetchone():
+            rows = db.execute("SELECT path,calls,exhausted FROM endpoints WHERE day=?", (day,)).fetchall()
+        report = dict(attempts=total[0] if total else 0,
+                      endpoints={p: n for p, n, _ in rows},
+                      exhausted=[p for p, _, exhausted in rows if exhausted])
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='previews'").fetchone():
+            preview = db.execute("SELECT calls FROM previews WHERE day=?", (day,)).fetchone()
+            report["previews"] = preview[0] if preview else 0
+        return report
+
+
+def can_afford(n):
+    """Distance preflight only. Each actual call must still win an atomic reservation."""
+    path = "v3/distance"
+    token = key()
+    if not token or n > amap_budget.remaining():
+        return False
+    identity = sha256(token.encode()).digest()
+    with _lock:
+        if _cooling(identity, path):
+            return False
+    try:
+        usage = usage_today()
+        return path not in usage["exhausted"] and usage["attempts"] + n <= _daily_limit()
+    except (sqlite3.Error, OSError, ValueError, OverflowError):
+        return False
+
+
 def key():
+    if os.getenv("TRIPAGENT_AMAP_DISABLED") == "1":
+        return ""
     value = os.getenv("TRIPAGENT_AMAP_KEY", "").strip()
     if value:
         return value
@@ -36,43 +180,118 @@ def mainland(city):
     return city.get("country_code") == "CN" and country_at(city.get("latitude"), city.get("longitude")) == "CN"
 
 
+class _ResponseCache:
+    """Bounded, process-local only. The ledger never holds queries, keys or responses."""
+    def __init__(self):
+        self.rows = OrderedDict()
+        self.routes = OrderedDict()
+        self.lock = Lock()
+        self.stripes = [Lock() for _ in range(64)]
+
+    def cache_clear(self):
+        with self.lock:
+            self.rows.clear()
+            self.routes.clear()
+
+    def fetch(self, identity, path, query):
+        cache_key = identity, path, sha256(query.encode()).digest()
+        rows = self.routes if path == "v3/distance" else self.rows
+        capacity = 96 if rows is self.routes else 288
+        # Identical concurrent requests share a single outbound call.
+        with self.stripes[hash(cache_key) % len(self.stripes)]:
+            with self.lock:
+                entry = rows.get(cache_key)
+                if entry and time.monotonic() < entry[0]:
+                    rows.move_to_end(cache_key)
+                    amap_budget.record(path, "cache_hit" if entry[1] else "negative_hit")
+                    return entry[1]
+            saved = amap_disk.access(QUOTA_DB.parent,cache_key)
+            if saved:
+                result, ttl = saved
+                amap_budget.record(path,"disk_cache_hit")
+            else:
+                result, ttl = _send(identity, path, query)
+                if result and ttl==86400:
+                    amap_disk.access(QUOTA_DB.parent,cache_key,result)
+            if ttl:
+                with self.lock:
+                    rows[cache_key] = time.monotonic() + ttl, result
+                    rows.move_to_end(cache_key)
+                    if len(rows) > capacity:
+                        rows.popitem(last=False)
+            return result
+
+
+_cached = _ResponseCache()
+
+
 def _request(path, **params):
     token = key()
     if not token:
+        amap_budget.record(path, "disabled")
         return {}
-    identity = sha256(token.encode()).digest()
-    try:
-        return _cached(identity, path, urlencode(params), int(time.time()//600))
-    except (OSError, ValueError, HTTPException, TimeoutError):
-        # HTTPError strings may contain a URL with the private key.
-        log.warning("AMap request unavailable endpoint=%s", path)
-        return {}
+    return _cached.fetch(sha256(token.encode()).digest(), path, urlencode(sorted(params.items())))
 
 
-@lru_cache(maxsize=384)
-def _cached(identity, path, query, window):
-    global _last
+def _cooling(identity, path):
+    return max(_blocked.get(identity, 0), _blocked.get((identity, path), 0)) > time.monotonic()
+
+
+def _error_category(exc):
+    # URL-bearing exception strings must never reach logs.
+    if isinstance(exc, HTTPError):
+        return "http_" + str(exc.code) if isinstance(exc.code, int) else "http"
+    cause = exc.reason if isinstance(exc, URLError) else exc
+    if isinstance(cause, socket.gaierror):
+        return "dns"
+    if isinstance(cause, ssl.SSLError):
+        return "tls"
+    if isinstance(cause, TimeoutError):
+        return "timeout"
+    if isinstance(cause, ValueError):
+        return "invalid_response"
+    return "transport_error"
+
+
+def _send(identity, path, query):
     with _lock:
-        now = time.monotonic()
-        if _blocked.get(identity,0)>now:
-            raise ValueError("cooldown")
-        if now-_last < .22:
-            time.sleep(.22-(now-_last))
-        _last = time.monotonic()
-    url = "https://restapi.amap.com/"+path+"?"+query+"&"+urlencode({"key":key()})
+        if _cooling(identity, path):
+            amap_budget.record(path, "cooldown")
+            return {}, 0
+        token = key()
+        if not token or sha256(token.encode()).digest() != identity:
+            amap_budget.record(path, "disabled")
+            return {}, 0
+        if not amap_budget.reserve(path, lambda route: _reserve(route, pace=True)):
+            return {}, 0
+    url = "https://restapi.amap.com/" + path + "?" + query + "&" + urlencode({"key": token})
     try:
         with urlopen(url, timeout=3) as response:
             data = json.loads(response.read(1500000))
-    except (OSError, ValueError, HTTPException):
-        _blocked[identity] = time.monotonic()+20
-        raise
-    if not isinstance(data,dict) or str(data.get("status"))!="1":
-        code = str(data.get("infocode","")) if isinstance(data,dict) else ""
-        log.warning("AMap rejected endpoint=%s code=%s", path, code if code.isdigit() else "invalid")
-        if code in {"10001","10003","10004","10005","10006","10007","10009","10010","10021","10044"}:
-            _blocked[identity] = time.monotonic()+60
-        raise ValueError("service error")
-    return data
+    except (OSError, ValueError, HTTPException) as exc:
+        category = _error_category(exc)
+        with _lock:
+            _blocked[identity, path] = time.monotonic() + 20
+        # HTTPError strings may contain a URL with the private key.
+        log.warning("AMap request unavailable endpoint=%s cause=%s", path, category)
+        amap_budget.record(path, category)
+        return {}, 0
+    if isinstance(data, dict) and str(data.get("status")) == "1":
+        return data, 600 if path == "v3/distance" else 86400
+    code = str(data.get("infocode", "")) if isinstance(data, dict) else ""
+    code = code if re.fullmatch(r"[0-9]{5}", code) else "invalid"
+    log.warning("AMap rejected endpoint=%s code=%s", path, code)
+    amap_budget.record(path, "rejected_" + code)
+    with _lock:
+        if code == "10003":
+            _exhausted(path)
+        elif code == "10021":
+            _blocked[identity, path] = time.monotonic() + 2
+        elif code in {"10001","10004","10005","10006","10007","10009","10010","10044"}:
+            _blocked[identity] = time.monotonic() + 60
+        else:
+            return {}, 60  # Only this exact request was rejected.
+    return {}, 0
 
 
 def gcj(lat, lon):
@@ -169,6 +388,28 @@ def search(city,center,group,keyword=""):
     else:
         params.update(types=types,radius=radius,sortrule="weight")
         data=_request("v5/place/around",**params)
+    return _pois(city, data, group, requested=keyword)
+
+
+def discover(city, center, keyword, radius_km):
+    """Search one keyword around a WGS84 centre. v5 accepts up to 50,000 m."""
+    from scenic import distance
+
+    term = " ".join(keyword.split())
+    if (not term or "|" in term or len(term)>80 or not 0 < radius_km <= 50
+            or not mainland(city) or not key() or not within_area(city, *center)):
+        return ()
+    data = _request("v5/place/around", location=_position(*center), keywords=term,
+                    page_size=25, radius=math.ceil(radius_km*1000), sortrule="weight")
+    origin = dict(latitude=center[0], longitude=center[1])
+    return tuple(dict(row, tag="tourism:"+row["tourism"]) for row in _pois(city, data, "sights")
+                 if distance(origin, row) <= radius_km)
+
+
+_NON_VISIT = re.compile(r"住宿服务|餐饮服务|购物服务|交通设施服务|商务住宅|生活服务|公司企业|医疗保健服务")
+
+
+def _pois(city, data, group, *, requested=""):
     result=[]
     for row in _rows(data,"pois"):
         point=_point(row)
@@ -180,13 +421,24 @@ def search(city,center,group,keyword=""):
         state=row.get("pname") or ""
         if not isinstance(state,str) or not within_area(city,*point,province=state):
             continue
-        category=str(row.get("type",""))
+        category=folded(str(row.get("type","")))
+        if group == "sights":
+            # A hotel can house a museum, while a museum-branded hotel is lodging.
+            title = folded(name)
+            if non_visit(title) or title.endswith("门店"):
+                continue
+            venue = VENUE.search(title) or VENUE.search(category)
+            if _NON_VISIT.search(category):
+                explicit = folded(requested) == title and re.search(
+                    r"(?:古街|古镇|历史街区|会馆|园林|大巴扎|夜市|遗址|寺|宫|塔|阁|桥)$",title)
+                if not venue and not explicit:
+                    continue
         if group=="hotel":
             kind="hostel" if re.search("青旅|青年旅",name) else "guest_house" if re.search("民宿|客栈",name) else "hotel"
         elif group=="food":
             kind="restaurant"
         else:
-            kind="museum" if re.search("博物馆|纪念馆|展览馆",category+name) else "park" if re.search("公园|森林|湿地|自然保护区",category+name) else "attraction"
+            kind="museum" if venue else "park" if re.search("公园|森林|湿地|自然保护区",category+title) else "attraction"
         result.append(dict(id="amap-"+row["id"],name=name.strip(),country_code="CN",province=state,
                            latitude=point[0],longitude=point[1],tourism=kind,
                            kind="快餐店" if "快餐" in category else "餐馆" if group=="food" else "景点",
@@ -199,26 +451,6 @@ class DrivingTimes(dict):
     provider="高德地图"
 
 
-def driving(points):
-    """One distance query per destination, capped at 12, no partial mixed-source matrix."""
-    if not key():
-        return {}
-    located={p.id:p for p in points if p.latitude is not None and p.longitude is not None}
-    if not 2<=len(located)<=12 or any(country_at(p.latitude,p.longitude)!="CN" for p in located.values()):
-        return {}
-    positions={i:_position(p.latitude,p.longitude) for i,p in located.items()}
-    result=DrivingTimes()
-    for target,coord in positions.items():
-        origins=[i for i in positions if i!=target]
-        data=_request("v3/distance",origins="|".join(positions[i] for i in origins),destination=coord,type=1)
-        if not data or not isinstance(data.get("results"),list):
-            return {}
-        for row in _rows(data,"results"):
-            try:
-                i=int(row["origin_id"])
-                seconds=int(row["duration"])
-                if 1<=i<=len(origins) and seconds>0 and str(row.get("code","0"))=="0" and not row.get("info"):
-                    result[origins[i-1],target]=math.ceil(seconds/60)
-            except (KeyError,ValueError,TypeError):
-                continue
-    return result
+def driving(points, *, partial=False):
+    from amap_matrix import driving as matrix
+    return matrix(points, partial=partial)

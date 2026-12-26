@@ -6,9 +6,29 @@ import MealStop from './MealStop.vue'
 import TripOverview from './TripOverview.vue'
 import JourneyMap from './JourneyMap.vue'
 import {useJourney} from './useJourney'
-const {activeCity,segment,localIndex,baseName, trip, plan, dayIndex, locks, change, working, activeDay, dayHeader, turnDay, evening, sky, cover, coverLoading, retryCover, stay, hotel, outing, alternatives, addOuting, current, draft, canSave, clock, price, toggle, show, selectVersion, revise, save, chooseStay}=useJourney()
+const {activeCity,segment,localIndex,baseName, trip, plan, dayIndex, locks, change, question, working, activeDay, dayHeader, turnDay, evening, sky, cover, coverLoading, retryCover, stay, hotel, outing, alternatives, addOuting, current, draft, canSave, clock, price, toggle, show, selectVersion, revise, save, chooseStay}=useJourney()
 
-import {ref,watch} from 'vue'
+import {computed,ref,watch} from 'vue'
+const replies=computed(()=>{
+  if(/锁定|景点全名/.test(question.value)) return ['修改要求']
+  if(/饭|餐|店|换一家/.test(change.value)) return ['午饭换一家','晚饭换一家']
+  const avoid=change.value.match(/(?:不要|排除|避开|不去)(室内|室外|户外)/)
+  if(avoid) return ['上午','下午','全天'].map(period=>period+'避开'+avoid[1])
+  return ['上午换室内','下午换室内','午饭换一家','晚饭换一家']
+})
+const clarification=ref<HTMLElement>()
+const requestInput=ref<HTMLInputElement>()
+watch(question,value=>{
+  if(value){
+    clarification.value?.focus({preventScroll:true})
+    clarification.value?.scrollIntoView({block:'center'})
+  }
+},{flush:'post'})
+function answer(text:string){
+  question.value=''
+  change.value=text
+  requestInput.value?.focus()
+}
 import {useMapProvider} from './useMapProvider'
 const {provider}=useMapProvider(()=>activeCity.value)
 const activeKey=ref('')
@@ -225,8 +245,16 @@ function interval(start?:number|null,end?:number|null){
         <div class="adjust" v-if="!draft && !plan.city.demo">
           <h3>调整第 {{dayIndex+1}} 天</h3><small>点击锁形图标保留活动。修改只应用于所选日期。</small>
 
-          <div class="quick"><button v-for="label in ['少走路','换室内','晚点出发']" :key="label" :aria-pressed="change===label" @click="change=label">{{label}}</button></div>
-          <div><input aria-label="修改要求" v-model="change"><button class="secondary" :disabled="working||!change.trim()" @click="revise"><RefreshCcw/>预览调整</button></div>
+          <div class="quick"><button :disabled="working" v-for="label in ['少走路','换室内','晚点出发']" :key="label" :aria-pressed="change===label" @click="change=label">{{label}}</button></div>
+          <div><input ref="requestInput" :disabled="working" aria-label="修改要求" v-model="change"><button class="secondary" :disabled="working||!change.trim()" @click="revise"><RefreshCcw/>预览调整</button></div>
+          <section v-if="question" class="clarify" ref="clarification" tabindex="-1" aria-label="确认调整范围">
+            <strong role="alert">{{question}}</strong>
+            <small>原行程未改动。可直接修改上面的要求，或选一句再预览。</small>
+            <div class="quick">
+              <button v-for="option in replies" :key="option" @click="answer(option==='修改要求'?change:option)">{{option}}</button>
+              <button @click="answer(change)">取消调整</button>
+            </div>
+          </section>
         </div>
         <div v-if="plan.days.length>1" class="day-pager" role="group" aria-label="按天翻页">
           <button :disabled="dayIndex===0" @click="turnDay(dayIndex-1)"><ArrowLeft/>前一天</button>

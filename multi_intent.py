@@ -1,17 +1,23 @@
 """Conservative, offline recognition of city roles in travel requests."""
 import re
-from matching import CITIES, REGIONS
+from matching import CITIES, PREFECTURES, REGIONS
+from localities import locality_names
+from international import CITIES as INTERNATIONAL_CITIES
 
 # Longest first so 吉林市 stays distinct from the province 吉林.
 def _choices(names):
     return "(?:" + "|".join(sorted(map(re.escape, names), key=lambda s: (-len(s), s))) + ")"
 
 
-_cities = _choices((CITIES - REGIONS.keys()) | set(
+_cities = _choices(set(INTERNATIONAL_CITIES) | (CITIES - REGIONS.keys()) | set(
     "西双版纳 延边 香格里拉 西昌 库尔勒 阿克苏 腾冲 柏林 马德里 巴塞罗那 威尼斯 米兰 "
     "纽约 洛杉矶 旧金山 札幌 横滨 奈良 清迈 普吉岛 吉隆坡 悉尼 墨尔本".split()))
 _region = _choices(REGIONS) + r"(?:维吾尔自治区|壮族自治区|回族自治区|自治区|省)?"
-_place = re.compile(fr"(?P<city>(?:{_region})?{_cities}市?)|(?P<region>{_region})")
+_settlements = _choices(locality_names())
+# Keep an explicit parent with its settlement, including namesakes outside
+# the built-in centres. Only the resolver can confirm that the pair exists.
+_parent = _choices(PREFECTURES | {"北京","上海","重庆","天津"}) + "市?"
+_place = re.compile(fr"(?P<locality>(?:{_region})?(?:{_parent})?{_settlements})|(?P<city>(?:{_region})?{_cities}市?)|(?P<region>{_region})")
 # A street, district, food preference or park may contain another city's name.
 _non_stop = re.compile(r"(?:[东西南北中]?路|[东西南北]?街|区|县|镇|村|公园|饭店|酒店|火锅|烤鸭|小吃|菜|面馆|拉面|美食街|大学|博物馆|广场|机场大巴|金山|啤酒|小面|羊肉串)")
 _negative = re.compile(r"(?:不要|不想|不打算|不考虑|不安排|不含|不|别|避开|排除|跳过|除了?)(?:再|想|去|到|游玩|游览|经过|途经|包括|从|在)*$")
@@ -31,6 +37,7 @@ def detect_intent(text: str) -> dict:
     origin = return_to = ""
     hits = list(_place.finditer(text))
     excluded = False
+    rejected = []
     ordered = False
     for i, hit in enumerate(hits):
         name = hit[0]
@@ -43,7 +50,12 @@ def detect_intent(text: str) -> dict:
         right = text[hit.end():hits[i+1].start() if i+1 < len(hits) else None]
         excluded = bool(_negative.search(left) or excluded and left in ('、','和','与','及','或'))
         skip = re.match(r'(?:不去|不考虑|不想去)(?:了|啦)?(?:[，,。！!;；]|$)', right)
-        if excluded or _non_stop.match(right) or (skip and (skip.end()<len(right) or i+1==len(hits))):
+        if excluded or skip:
+            rejected.append(name)
+            continue
+        if hit["locality"] and left.endswith(("喜欢","偏爱","类似","像")):
+            continue
+        if _non_stop.match(right):
             continue
         if right.startswith('往返') and not cities and not origin:
             origin = return_to = name
@@ -85,5 +97,8 @@ def detect_intent(text: str) -> dict:
         kind = 'single'
     elif len(regions)==1:
         kind, cities = 'region', regions
-    return dict(kind=kind, cities=cities, origin=origin, return_to=return_to,
-                ordered=ordered and kind=='multi', side_trips=sides if kind=='multi' else [])
+    result = dict(kind=kind, cities=cities, origin=origin, return_to=return_to,
+                  ordered=ordered and kind=='multi', side_trips=sides if kind=='multi' else [])
+    if rejected:
+        result["rejected"] = rejected
+    return result

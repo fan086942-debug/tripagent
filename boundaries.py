@@ -68,6 +68,31 @@ def province_at(lat, lon):
     return region or SPECIAL.get(country_at(lat, lon), "")
 
 
+@lru_cache(maxsize=256)
+def _coastal_origin(lat, lon, province):
+    """Corroborate a geocoder's mainland origin in a gap in the coarse coastline.
+
+    Never extrapolate candidate coordinates. Require nearby land on more than
+    one side and reject any conflicting polygon, including a different country.
+    """
+    if not province or country_at(lat, lon) or not isinstance(lat, (int,float)) or not isinstance(lon, (int,float)):
+        return ""
+    directions = set()
+    for dx in (-1, 0, 1):
+        for dy in (-1, 0, 1):
+            if not (dx or dy):
+                continue
+            for step in (.01, .02):
+                x, y = lat + dx*step, lon + dy*step
+                code = country_at(x,y)
+                if not code:
+                    continue
+                if code != "CN" or province_at(x,y) != province:
+                    return ""
+                directions.add((dx,dy))
+    return province if any((-dx,-dy) in directions for dx,dy in directions) else ""
+
+
 def within_area(city, lat, lon, *, country="", province=""):
     """Reject uncertain coordinates and conflicting online administrative labels."""
     origin = city["latitude"], city["longitude"]
@@ -77,6 +102,9 @@ def within_area(city, lat, lon, *, country="", province=""):
     if code != "CN":
         return True
     area = province_at(*origin)
+    if not area and city.get("country_code") == "CN":
+        label = (city.get("province") or "").removesuffix("省").removesuffix("市")
+        area = _coastal_origin(*origin, label)
     if not area or province_at(lat, lon) != area:
         return False
     for label in (city.get("province"), province):

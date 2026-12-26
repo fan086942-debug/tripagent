@@ -1,5 +1,6 @@
 """Join confirmed city stays. Transfer envelopes are estimates, not timetables."""
 from copy import deepcopy
+import amap_budget
 from datetime import timedelta
 from math import ceil
 import re
@@ -14,8 +15,11 @@ def _transfer(left, right, stop, people):
     km = distance(left, right)
     if km < 1:
         raise ValueError("两站定位到同一地点，请核对城市或合并停留天数。")
-    if left.get("country_code") != right.get("country_code"):
-        raise ValueError("当前跨城行程仅支持同一国家或地区内的城市。")
+    if not left.get("country_code") or not right.get("country_code"):
+        raise ValueError(f"无法确认「{left['name']}」和「{right['name']}」的国家或地区，请补充国家代码。")
+    if left["country_code"] != right["country_code"]:
+        raise ValueError(f"「{left['name']}」（{left['country_code']}）与「{right['name']}」（{right['country_code']}）"
+                         "跨国家或地区。请核对同名城市，跨境旅行请分段规划。")
     if left.get("timezone") and right.get("timezone") and left["timezone"] != right["timezone"]:
         raise ValueError("暂不支持跨时区衔接，请按当地时间分段规划。")
     # Fixed minutes cover check-out, access and baggage. Variable allowances
@@ -52,7 +56,8 @@ def _musts(stops, names):
             if candidates is None:
                 candidates = []
                 for stop in stops:
-                    city, pool = load_destination(stop.city)
+                    with amap_budget.city(stop.city):
+                        city, pool = load_destination(stop.city)
                     known = {p.name for p in pool}
                     known.update(p["name"] for p in SITES.get(city["name"].removesuffix("市"), []))
                     candidates.append(known)
@@ -92,12 +97,21 @@ def _aggregate(segments, trip):
 
 
 def schedule_multi(trip, progress, base=None, revision=None):
+    with amap_budget.trip():
+        return _schedule_multi(trip, progress, base, revision)
+
+
+def _schedule_multi(trip, progress, base, revision):
     stops = trip.stops
     if len(stops)<2 or sum(s.days for s in stops) != trip.days:
         raise ValueError("各城市的停留天数之和应等于旅行总天数。")
     if revision:
         if not base or not base.get("segments") or not 1 <= revision.day <= trip.days:
             raise ValueError("无法定位要调整的城市或日期，请重新打开行程。")
+        from revision_intent import validate_request, preview_meal
+        intent = validate_request(revision.text,base,revision.day,revision.locks)
+        if intent.get("pick"):
+            return preview_meal(base,revision,intent)
         valid = {i["key"] for d in base["days"] for i in d["items"]}
         if set(revision.locks) - valid:
             raise ValueError("锁定的活动已失效，请重新打开行程。")
@@ -109,7 +123,8 @@ def schedule_multi(trip, progress, base=None, revision=None):
         for stop in stops:
             progress(f"正在定位 · {stop.city}")
             try:
-                points.append(destination_location(stop.city))
+                with amap_budget.city(stop.city):
+                    points.append(destination_location(stop.city))
             except ValueError as exc:
                 if stop.city in str(exc):
                     raise

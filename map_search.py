@@ -1,4 +1,9 @@
 """On-demand WGS84 place search for the local TripAgent app."""
+from http.client import HTTPException
+from math import cos, radians
+import time
+
+import amap_service
 from map_cache import hourly_cache
 import re
 from threading import Lock
@@ -86,6 +91,78 @@ def visitor_sites(lat, lon, extended=False):
         return _visitor_group(lat, lon, _core_tags + _outdoor_tags, 12)
     return (_visitor_group(lat, lon, _core_tags, 20)
             + _visitor_group(lat, lon, _outdoor_tags, 20))
+
+
+_keyword_tags = frozenset(_core_tags + _outdoor_tags + (
+    "amenity:place_of_worship", "amenity:food_court", "tourism:artwork",
+    "historic:monument", "historic:memorial", "historic:ruins", "historic:temple",
+    "natural:peak", "natural:volcano", "natural:glacier", "natural:water",
+    "natural:beach", "water:lake", "waterway:waterfall", "leisure:nature_reserve",
+))
+_last_keyword = _blocked_until = 0.
+
+
+@hourly_cache(192)
+def _keyword_rows(lat, lon, term, radius_km, secondary=False):
+    """Called under the Photon lock. Only successful responses are memoized."""
+    global _last_keyword
+    dx = radius_km / (110 * max(.01, cos(radians(lat))))
+    dy = radius_km / 110
+    bbox = (max(-180, lon-dx), max(-90, lat-dy), min(180, lon+dx), min(90, lat+dy))
+    params = dict(q=term, lat=lat, lon=lon, limit=25, bbox=",".join(f"{v:.6f}" for v in bbox))
+    now = time.monotonic()
+    if now < _blocked_until:
+        raise TimeoutError("Photon cooldown")
+    if now - _last_keyword < .35:
+        time.sleep(.35 - (now - _last_keyword))
+    _last_keyword = time.monotonic()
+    # At a second anchor, a category query also finds places with local
+    # names that don't contain the search word. Keep one call per anchor.
+    tags = ()
+    if secondary:
+        if term in ("公园", "park", "观景台", "viewpoint", "风景区", "national park"):
+            tags = ("leisure:park", "tourism:viewpoint", "natural:beach", "leisure:garden", "leisure:nature_reserve")
+        elif term in ("博物馆", "museum", "古镇", "historic", "景区", "attraction"):
+            tags = _core_tags + ("historic:archaeological_site",)
+    if tags:
+        params = dict(lat=lat, lon=lon, radius=radius_km, limit=25, osm_tag=tags)
+        url = "https://photon.komoot.io/reverse?" + urlencode(params, doseq=True)
+    else:
+        url = "https://photon.komoot.io/api/?" + urlencode(params)
+    rows = fetch_json(url, timeout=3)["features"]
+    allowed = tags or _keyword_tags
+    return tuple(r for r in _features(rows) if r["tag"] in allowed)
+
+
+def discover(city, center, keyword, radius_km, min_hits=1):
+    """At most one mainland AMap call, then one Photon call if needed."""
+    from scenic import distance
+    global _blocked_until
+    term = " ".join(keyword.split())
+    if not term or "|" in term or len(term)>80 or not 0 < radius_km <= 50:
+        return ()
+    secondary = tuple(center) != (city["latitude"],city["longitude"])
+    if secondary and not within_area(city, *center):
+        return ()
+    hits = amap_service.discover(city, center, term, radius_km)
+    if len(hits) >= min_hits:
+        return hits
+    # A sparse AMap result can still be useful. Keep it even on Photon
+    # failure and return it promptly if the provider lock is busy.
+    if not _lock.acquire(timeout=0 if hits else 2.25):
+        return hits
+    try:
+        rows = _keyword_rows(round(center[0],5), round(center[1],5), term, radius_km, secondary)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, HTTPException):
+        if time.monotonic() >= _blocked_until:
+            _blocked_until = time.monotonic() + 15
+        return hits
+    finally:
+        _lock.release()
+    origin = dict(latitude=center[0], longitude=center[1])
+    return tuple(hits) + tuple(dict(row) for row in rows
+                 if distance(origin, row) <= radius_km and within_area(
+                     city,row["latitude"],row["longitude"],country=row["country_code"],province=row["province"]))
 
 
 @hourly_cache(64)

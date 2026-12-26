@@ -10,6 +10,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from boundaries import within_area, province_at
 import amap_service
+from international import international_city, lookup_city
 
 OSM_SOURCE = "© OpenStreetMap contributors"
 OSM_URL = "https://www.openstreetmap.org/copyright"
@@ -46,6 +47,9 @@ def fetch_json(url, data=None, timeout=12):
 
 @hourly_cache(maxsize=32)
 def find_city(destination, country=""):
+    foreign = international_city(destination, country)
+    if foreign:
+        return lookup_city(*foreign, fetch_json)
     from matching import PREFECTURES, split_region, namesakes
     province, term = split_region(destination)
     parent = ""
@@ -283,16 +287,20 @@ def nearby(latitude, longitude):
 
 
 def destination_location(destination):
-    from localities import is_locality, resolve_locality
+    from localities import baisha_anchor, near_anchor, is_locality, resolve_locality
     city_name, _, country = destination.replace("，", ",").partition(",")
     from matching import namesakes, PREFECTURES, split_region
     from localities import administrative_location
-    located = amap_service.geocode(city_name.strip(), country.strip())
-    if located:
+    foreign = international_city(city_name, country)
+    located = None if foreign else amap_service.geocode(city_name.strip(), country.strip())
+    anchor = baisha_anchor(destination)
+    if located and (not anchor or near_anchor(anchor,located) and located["name"] == anchor["name"]):
         return located
     options = namesakes(destination)
     choice = options[0] if len(options)==1 else None
-    if choice and choice["label"].endswith(("区","县")):
+    if foreign:
+        city = find_city(city_name.strip(), country.strip())
+    elif choice and choice["label"].endswith(("区","县")):
         province, _, parent = choice["area"].partition(" · ")
         city = None
         if choice["label"].endswith("区"):
@@ -305,9 +313,9 @@ def destination_location(destination):
         if not city:
             raise ValueError("暂未核实所选区县的地图位置，请换用所在城市或稍后重试。")
     elif is_locality(destination) and split_region(destination)[1] not in PREFECTURES:
-        city = resolve_locality(destination)
+        city = resolve_locality(destination, strict=True)
         if not city:
-            raise ValueError("无法唯一确定这个地点，请补充所在省、市或县，再选择对应的乡镇或村庄。")
+            raise ValueError("未查到与该名称及行政区划匹配的地点，请核对地名或选择附近城镇。")
     else:
         city = find_city(city_name.strip(), country.strip())
     return {"name": city["name"], "latitude":city["latitude"], "longitude":city["longitude"],
