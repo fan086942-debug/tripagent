@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed, ref, watch} from 'vue'
 import {suggestOrder,type Coordinate} from './routeOrder'
-import {ArrowUp, ArrowDown, X} from 'lucide-vue-next'
+import {ArrowUp, ArrowDown, Route, X} from 'lucide-vue-next'
 
 type Stop = { city:string; days:number; transport:string }
 const props=defineProps<{
@@ -91,7 +91,7 @@ function reorder(index:number, delta:-1|0|1){
 <template>
   <section class="multi-route" aria-label="多城路线">
     <header>
-      <h2>多城路线</h2>
+      <h2><Route/>多城路线</h2>
       <span aria-live="polite">{{form.stops.length}} 站 · 共 {{total}} 天</span>
     </header>
     <div class="fields">
@@ -140,21 +140,26 @@ function reorder(index:number, delta:-1|0|1){
 .multi-route { margin:18px 0; padding:16px 20px; border-radius:18px; background:#fffefaab; border:1px solid #24494324 }
 header,.city-row { display:flex; align-items:center; color:var(--teal) }
 header { justify-content:space-between; font-size:.875rem }
-h2 { font-size:1.22rem }
+h2 { font-size:1.22rem; display:flex; align-items:center; gap:8px }
+h2 svg { color:var(--accent); width:21px; height:21px }
 ol { margin:12px 0 0; list-style:none; padding:0 }
-li { border-top:1px solid var(--line); padding:6px 0 }
+li { border-top:1px solid var(--line); padding:8px 0 }
 .sequence { flex:none; border-radius:50%; width:24px; height:24px; background:var(--teal); color:white; text-align:center; line-height:24px; font-size:.8125rem; margin-right:8px }
 .detour { flex:none; color:var(--accent); font-size:.8125rem; margin-left:6px }
 strong,label { overflow-wrap:anywhere }
 button { width:44px; flex:none; border-radius:10px }
 button:first-of-type { margin-left:auto }
-button.order { width:auto; color:var(--teal); text-decoration:underline }
+button.order { width:auto; color:var(--teal); padding:0 14px; background:var(--fog) }
 button:disabled { opacity:.3 }
 button:enabled:hover { background:#2449430c }
 .fields { align-items:end }
 .fields select:focus-visible { outline:2px solid var(--accent); outline-offset:3px }
 small { margin-top:6px }
 small:empty { margin:0 }
+@media(min-width:1160px) {
+  li { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.15fr); align-items:center; gap:20px }
+  li .fields { grid-template-columns:minmax(0,.85fr) minmax(0,1.15fr) }
+}
 @media(max-width:560px) {
   .multi-route { padding:12px }
   .fields select { padding-inline:7px }

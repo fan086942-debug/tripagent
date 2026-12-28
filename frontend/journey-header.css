@@ -1,0 +1,74 @@
+.journey {background:radial-gradient(ellipse at 94% 12%,#ffdfb04a,transparent 34%),linear-gradient(120deg,#fffaf2,#f9f2e8)}
+.workspace {width:min(95vw,1780px);margin:auto;padding-bottom:32px}
+.landing .workspace {width:100%;padding:0}
+.tools {position:relative;min-height:var(--nav);gap:clamp(12px,1.8vw,32px);isolation:isolate;margin-bottom:18px}
+.tools::before {content:"";position:absolute;z-index:-1;inset:0 calc((100% - 100vw) / 2);background:#fffcf6ed;border-bottom:1px solid var(--line)}
+.journey {overflow:clip}
+.landing .tools {padding:0 max(3vw,16px);margin:0}
+.tools button {font-size:clamp(14px,1vw,18px);font-weight:550}
+.wordmark {display:flex;align-items:center;gap:9px;font:700 clamp(25px,2.05vw,37px)/1 Georgia,serif;letter-spacing:-.045em;color:#082848}
+.wordmark svg {width:1.38em;height:1.38em;color:#e6621b}
+.tools .my-trips {margin-left:auto}
+.tools .back {padding-inline-start:clamp(12px,1.8vw,32px);border-left:1px solid var(--line);min-height:30px;font-weight:400}
+.traveller {max-width:9em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border-left:1px solid var(--line);padding-left:16px}
+.planning-title {display:flex;align-items:center;justify-content:space-between;gap:14px;margin:clamp(14px,1.3vw,30px) 0}
+.planning-title h1 {font:700 clamp(27px,2.55vw,44px)/1.4 var(--serif);letter-spacing:.03em;position:relative}
+.planning-title h1:after {content:"";position:absolute;inset:auto 1% -4px 49%;border-top:4px solid #f48c41;border-radius:50%;height:5px;transform:rotate(-2deg)}
+.steps,.steps li,.steps i {display:flex;align-items:center;gap:10px;list-style:none;padding:0;margin:0}
+.steps li {font-weight:600;white-space:nowrap}
+.steps li+li:before {content:"";width:clamp(32px,4vw,82px);border-top:1px dashed #ad9f90}
+.steps i {border-radius:50%;width:30px;height:30px;justify-content:center;background:#17365b;color:white;font-style:normal}
+.steps li[aria-current] i {background:#d95518}
+.steps li:last-child {color:var(--muted);font-weight:400}
+.steps li:last-child i {background:#ede5db;color:inherit}
+.workspace:is([data-screen=discover],[data-screen=matches]) .scene {box-shadow:0 12px 55px #4e391611;max-width:790px}
+.suggestions button {padding-inline:8px}
+.suggestions button:hover {background:var(--paper)}
+.suggestions button>svg:first-child {color:#dc6126}
+.suggestions .place-name {min-width:0;overflow-wrap:anywhere}
+dialog {width:min(540px,94vw);box-shadow:0 28px 90px #091c3e40}
+dialog::backdrop {background:#0b203a66;backdrop-filter:blur(5px)}
+dialog .headline {padding-bottom:12px;border-bottom:1px solid var(--line)}
+dialog .headline h2 {font-size:1.65rem}
+dialog .headline button {width:40px;background:var(--tint);border-radius:50%;min-height:40px}
+.history-search {position:relative;margin:12px auto}
+.history-search svg {position:absolute;left:14px;top:14px;color:var(--muted)}
+.history-search input {padding-left:42px}
+.history {justify-content:flex-start;gap:15px}
+.history>svg {margin-left:auto}
+.history-date {display:grid;justify-items:center;flex:none;font-size:.72rem;border-radius:10px;background:#f9e7d5;color:#a9451e;min-width:52px;padding:6px}
+.history-date b {font:700 24px/1.15 Georgia,serif}
+.history small {font-weight:400}
+@media(max-width:830px) {
+  .tools {gap:12px}
+  .steps {font-size:.84rem}
+  .steps li, .steps {gap:6px}
+  .steps i {width:24px;height:24px}
+  .steps li+li:before {width:20px}
+  .traveller {display:none}
+}
+@media(max-width:680px) {
+  .tools {gap:10px;margin-bottom:12px;flex-wrap:wrap}
+  .workspace {width:94vw}
+  .planning-title {flex-wrap:wrap;margin:12px 0 18px}
+  .tools button {font-size:.83rem;gap:4px}
+  .tools .back {border:0;padding:0}
+  .wordmark {font-size:22px}
+  .route .wordmark {font-size:0;gap:0}
+  .route .wordmark svg {width:28px;height:28px}
+  dialog section {padding:18px}
+  .history {gap:10px}
+}
+@media(max-width:420px){
+  .route .wordmark {display:none}
+  .tools {gap:6px}
+  .tools button {font-size:.78rem}
+  .tools button svg {width:16px}
+  .steps li+li:before {width:4vw}
+  .steps {font-size:.75rem}
+  .planning-title {gap:10px}
+}
+@media(max-width:355px){
+  .tools .wordmark {font-size:19px;gap:4px}
+  .route .tools .back svg {display:none}
+}

@@ -38,9 +38,13 @@ def locality_centre(name):
                         source_url="https://www.openstreetmap.org/"+osm)
 
 
+SCENIC_SUFFIXES = ("古城", "古镇", "古村", "古寨", "风景区", "风景名胜区", "旅游区", "景区")
+
+
 def is_locality(name: str) -> bool:
     return bool(locality_centre(name)) or name.strip() not in ("新乡", "萍乡", "桐乡", "凭祥", "景德镇") and bool(
-        re.fullmatch(r".{1,98}(?:乡|镇|村|寨|县|街道)", name.strip()))
+        re.fullmatch(r".{1,98}(?:乡|镇|村|寨|县|街道)", name.strip())
+        or (len(name.strip()) >= 4 and name.strip().endswith(SCENIC_SUFFIXES)))
 
 
 def _label(text):
@@ -87,7 +91,7 @@ def _parse(row, requested):
     if not ((key == "place" and value in {"town", "village", "hamlet", "city", "suburb",
                                            "neighbourhood", "locality", "county", "quarter"})
             or (key == "boundary" and value == "administrative")
-            or (key == "tourism" and value == "attraction" and name.endswith(("寨", "村")))):
+            or (key == "tourism" and value == "attraction" and name.endswith(("寨", "村", *SCENIC_SUFFIXES)))):
         return
     state = _label(data.get("state", ""))
     if not state:
@@ -128,6 +132,49 @@ def near_anchor(centre, point):
                 for k in ("latitude","longitude")) and distance(centre, point) <= 5)
 
 
+def _tourism_centres(requested):
+    """One exact POI lookup. The administrative parent is context, never the destination."""
+    import amap_service as amap
+    if not requested.endswith(("村","寨",*SCENIC_SUFFIXES)) or requested in SCENIC_SUFFIXES:
+        return [], False
+    if (not re.fullmatch(r"[\u3400-\u9fff]{2,80}",requested)
+            or requested.startswith(("香港","澳门","台湾")) or not amap.key()):
+        return [], False
+    data = amap._request("v5/place/text", keywords=requested, page_size=25)
+    if not data or not isinstance(data.get("pois"),list):
+        return [], True
+    hits = {}
+    for row in amap._rows(data,"pois"):
+        title = row.get("name")
+        if not isinstance(title,str) or not re.fullmatch(r"(?:11|19)\d{4}",str(row.get("typecode",""))):
+            continue
+        # Keep the requested suffix. Never turn 松溪古镇 into 松溪 town or a nearby gate.
+        names = [title, re.sub(r"(?:旅游景区|风景名胜区|风景区|景区)$","",title)]
+        label = next((s for s in names if len(s)>=2 and requested.endswith(s)
+                      and s.endswith(("村","寨",*SCENIC_SUFFIXES))),None)
+        if not label or label in SCENIC_SUFFIXES or re.search("建设中|暂停开放|不对外开放",title):
+            continue
+        point = amap._point(row)
+        state = row.get("pname")
+        area = amap.province_at(*point) if point else None
+        if not area or not isinstance(state,str) or not state.startswith(area):
+            continue
+        parents = list(dict.fromkeys(p for p in (row.get("cityname"),row.get("adname"))
+                                    if isinstance(p,str) and p and p not in (state,label)))
+        if not parents or not _matches(requested[:-len(label)], [state,*parents]):
+            continue
+        qualified = state+"".join(parents)+label
+        centre = dict(name=label,admin1=state,parent=" · ".join(parents),
+                        country="中国",country_code="CN",qualified_name=qualified,
+                        locality_level=label[-1] if label.endswith(("镇","村","寨")) else "景区",
+                        latitude=point[0],longitude=point[1],source="高德地图")
+        # Same display label cannot disambiguate distant POIs inside a single county.
+        if qualified in hits and not near_anchor(hits[qualified],centre):
+            raise ValueError("同一区县有多个同名地点，请补充所在乡镇或更完整的景区名称。")
+        hits.setdefault(qualified,centre)
+    return list(hits.values()), False
+
+
 def locality_candidates(name: str, *, strict=False) -> list[dict]:
     if not is_locality(name):
         return []
@@ -154,6 +201,10 @@ def locality_candidates(name: str, *, strict=False) -> list[dict]:
     terms.append(requested)
     fallback = baisha_anchor(name)
     unavailable = False
+    if not centre and not fallback:
+        mapped, unavailable = _tourism_centres(requested)
+        if mapped:
+            return mapped
     for term in dict.fromkeys(terms):
         try:
             with _lock:
@@ -182,7 +233,7 @@ def locality_candidates(name: str, *, strict=False) -> list[dict]:
     if fallback:
         return [fallback]
     if strict and unavailable and not centre:
-        raise ValueError("乡镇定位服务超时或暂时不可用，请稍后重试。")
+        raise ValueError("乡镇定位服务超时或暂时不可用，请补充省市、区县后重试。")
     return [centre] if centre else []
 
 

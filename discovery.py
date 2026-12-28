@@ -1,27 +1,29 @@
 """Bounded map queries for each new itinerary. No trip history or scoring inputs."""
-from concurrent.futures import ThreadPoolExecutor, wait
+from collections import Counter
+from concurrent.futures import Future, CancelledError
+from search_queue import queue
 from http.client import HTTPException
 import logging
 import re
-from threading import BoundedSemaphore, Lock
+from threading import Lock
 from time import monotonic
 from urllib.error import HTTPError
 from email.utils import parsedate_to_datetime
 from datetime import datetime, timezone
 from urllib.parse import urlencode
 
-import amap_budget
 import map_search
+import amap_budget
+import amap_service
 import landmarks
-from map_cache import hourly_cache
+from map_cache import hourly_cache, query_stages
 from international import ALIASES, CITIES
 from places import fetch_json
 from scenic import distance
 from site_rules import folded, non_visit
 
 log = logging.getLogger(__name__)
-_workers = ThreadPoolExecutor(max_workers=5, thread_name_prefix="sights")
-_capacity = BoundedSemaphore(12)
+_submit = queue.submit
 _TERMS = {"自然":"公园","文化":"博物馆","摄影":"观景台","美食":"夜市"}
 _EN = {"公园":"park","博物馆":"museum","观景台":"viewpoint","夜市":"night market","景区":"attraction",
        "雪山":"mountain","湖泊":"lake","草原":"grassland","冰川":"glacier","瀑布":"waterfall","峡谷":"canyon",
@@ -175,19 +177,96 @@ def _queries(city, places, trip):
     return queries[:5],tuple(dict.fromkeys(topics)),radius,wide
 
 
-def _submit(fn,*args):
-    if not _capacity.acquire(blocking=False):
-        return None
-    try:
-        future = amap_budget.submit(_workers,fn,*args)
-    except RuntimeError:
-        _capacity.release()
-        raise
-    future.add_done_callback(lambda _: _capacity.release())
-    return future
+def _map_query(*args):
+    with query_stages(), amap_budget.discovery_channel("base"):
+        return map_search.discover(*args)
+
+
+_INTEREST_TERMS = {
+    "自然": ("湖泊", "山峰", "峡谷", "海岛", "瀑布", "湿地"),
+    "文化": ("古城", "历史街区", "老街", "寺庙", "陵墓"),
+    "美食": ("夜市", "老街", "美食街"),
+    "摄影": ("山峰", "海岛", "峡谷", "历史街区"),
+}
+
+
+def _type_term(trip, places, queries):
+    # Spend a single slot on a missing theme underrepresented in the base pool.
+    names = [p.name for p in places]
+    themes = Counter(getattr(p,"theme","") for p in places)
+    terms = [term for theme in sorted(trip.themes,key=lambda t: themes[t])
+             for term in _INTEREST_TERMS.get(theme, ())]
+    if not terms:
+        terms = ["古城","湖泊","老街"]
+    covered = {word for _,word,_ in queries}
+    missing = [term for term in terms if term not in covered and
+               not any(term in name for name in names) and not any(x in term for x in trip.avoid)]
+    evidence = " ".join(names)
+    contextual = (("海岸|海滨|海滩|沙滩|渔港","海岛"),("登山|山脉|雪山|山顶","山峰"),
+                  ("古镇|古街|古村","历史街区"),("石窟|佛塔|佛寺","寺庙"),
+                  ("峡谷|溪流|瀑布","峡谷"),("古墓|陵园","陵墓"))
+    return next((term for pattern,term in contextual if term in missing and re.search(pattern,evidence)),
+                missing[0] if missing else "")
+
+
+def _supplement(*args):
+    with query_stages():
+        return amap_service.supplemental(*args)
+
+
+def _expansion(city, places, trip, queries, radius):
+    mode = amap_budget.expansion_mode()
+    if mode=="base" or not amap_service.mainland(city) or not amap_service.key():
+        return []
+    # Reserve room for the existing query plan plus food and lodging.
+    slots = int(amap_budget.remaining()) - len(queries) - amap_budget.hospitality_reserve()
+    if slots<=0:
+        return []
+    area = max(radius, 15 if rural(city) else 30)
+    extra = [("grade","",area)]
+    if mode in ("type","full"):
+        term = _type_term(trip, places, queries)
+        if term:
+            extra.append(("type",term,radius))
+    if mode=="full" and slots > len(extra):
+        from e2_seeds import seed_names
+        known = {folded(p.name) for p in places} | {folded(x) for x in trip.must}
+        for name in seed_names(city):
+            label = folded(name)
+            if not label or label in known or any(folded(x) in label for x in trip.avoid):
+                continue
+            known.add(label)
+            extra.append(("seed",name,area))
+            if sum(c=="seed" for c,_,_ in extra)>=2:
+                break
+    return [(channel,_supplement,(dict(city),channel,term,km)) for channel,term,km in extra[:slots]]
+
+
+def _source_states(source, state, evidence):
+    """Keep unknown dispatches unknown when a task never returned its evidence."""
+    if source != "map":
+        return {"optional": {source: state}}
+    if evidence.get("anchor_rejected"):
+        return {"primary": {"map": "anchor_rejected"}}
+    photon = next((key for key in ("keyword_busy","backoff","upstream_timeout","provider_error")
+                   if evidence.get("photon_"+key)), None)
+    if "photon_returned" in evidence:
+        photon = "ok" if evidence["photon_returned"] else "empty"
+    if evidence.get("amap_disabled") or evidence.get("amap_outside"):
+        return {"primary": {"photon": photon or state}}
+    if evidence.get("amap_scope_rejected"):
+        amap = "scope_rejected"
+    elif evidence.get("amap_failed"):
+        amap = "failed"
+    elif "amap_returned" in evidence:
+        amap = "ok" if evidence["amap_returned"] else "empty"
+    else:
+        return {"primary": {"map": state}}
+    return {"primary": {"amap": amap}, "optional": {"photon": photon} if photon else {}}
 
 
 def search(city, places, trip, timeout=4.5):
+    deadline = monotonic() + timeout
     queries,topics,radius,wide = _queries(city,places,trip)
     hints = landmarks.pending(city, places, trip)
     lead = landmarks.map_hint(hints)
@@ -200,34 +279,37 @@ def search(city, places, trip, timeout=4.5):
             queries[-1] = ((city["latitude"],city["longitude"]),lead["term"],radius)
         else:
             lead = None
-    jobs = [(word,_submit(map_search.discover,dict(city),center,word,km,2)) for center,word,km in queries]
-    jobs.append(("百科",_submit(encyclopedia,city["name"],topics)))
+    jobs = [("map", _map_query, (dict(city),center,word,km,2)) for center,word,km in queries]
+    jobs.extend(_expansion(city,places,trip,queries,radius))
+    jobs.append(("wiki", encyclopedia, (city["name"],topics)))
     if city["country_code"] not in {"CN","HK","TW","MO"}:
-        jobs.append(("英文百科",_submit(translated_sites,city["name"],topics)))
+        jobs.append(("wiki_en", translated_sites, (city["name"],topics)))
     if hints:
-        jobs.append(("地标核验", _submit(landmarks.resolve_cached, hints)))
+        jobs.append(("landmark", landmarks.resolve_cached, (hints,)))
     if native:
-        jobs.append(("韩文地标", _submit(landmarks.resolve_cached,(native["term"],),"ko")))
-    pending = [job for _,job in jobs if job]
-    done,unfinished = wait(pending,timeout=timeout)
-    for job in unfinished:
-        job.cancel()
+        jobs.append(("landmark_ko", landmarks.resolve_cached, ((native["term"],),"ko")))
+    tasks = queue.dispatch([(fn,args) for _,fn,args in jobs], deadline)
+    ledger = []
+    events = Counter()
     results = {}
     # Preserve request order even if external response times vary.
     meta = dict(lookup_titles=len(hints), raw=0, radius_rejected=0, avoid_rejected=0, duplicate_ids=0,
                 radius_km=radius,widened=wide,centers=len({q[0] for q in queries}),
-                keywords=[q[1] for q in queries],timed_out=len(unfinished),
-                skipped=len(jobs)-len(pending),errors=0)
+                keywords=[q[1] for q in queries],tasks=ledger)
     meta["providers"] = {}
     if lead:
         meta["map_hint"] = lead
     meta["rejected"] = []
-    for word,job in jobs:
-        if job not in done:
-            continue
+    for (source_type, _, args), task in zip(jobs, tasks):
+        state = "provider_error"
+        evidence = {}
+        before = len(results)
         try:
-            for row in job.result():
-                hint = native if word=="韩文地标" else lead if lead and word==lead["term"] else None
+            rows, state, evidence = task.result() if isinstance(task, Future) else task
+            events.update(evidence)
+            word = args[2] if source_type == "map" else None
+            for row in rows:
+                hint = native if source_type=="landmark_ko" else lead if lead and word==lead["term"] else None
                 if hint:
                     if folded(row["name"]) not in (folded(hint["term"]), folded(hint["title"])):
                         continue
@@ -235,7 +317,7 @@ def search(city, places, trip, timeout=4.5):
                 meta["raw"] += 1
                 source = row.get("source","unknown")
                 meta["providers"][source] = meta["providers"].get(source,0) + 1
-                if distance(city,row) > radius:
+                if distance(city,row) > (args[3] if source_type in ("grade","seed") else radius):
                     reason = "radius_rejected"
                 elif any(s.casefold() in row["name"].casefold() for s in trip.avoid):
                     reason = "avoid_rejected"
@@ -244,13 +326,30 @@ def search(city, places, trip, timeout=4.5):
                     first = results[row["id"]]
                     aliases = (*first.get("aliases",()),row["name"],*row.get("aliases",()))
                     results[row["id"]] = dict(first,aliases=tuple(dict.fromkeys(aliases)))
+                    if row.get("business"):
+                        results[row["id"]]["business"] = row["business"] | first.get("business",{})
                 else:
                     results[row["id"]] = row
                     continue
                 meta[reason] += 1
                 meta["rejected"].append([row["id"], source, reason])
-        except (OSError,HTTPException,ValueError,KeyError,TypeError,AttributeError) as exc:
-            log.info("Optional search failed topic=%s cause=%s",word,type(exc).__name__)
-            meta["errors"]+=1
+        except CancelledError:
+            state = "cancelled"
+        except TimeoutError:
+            state = "upstream_timeout"
+        except (OSError,HTTPException,ValueError,KeyError,TypeError,AttributeError,IndexError,RuntimeError) as exc:
+            state = "provider_error"
+            log.info("Optional search failed source=%s cause=%s",source_type,type(exc).__name__)
+        entry = dict(source=source_type,state=state,evidence=evidence,
+                     added=len(results)-before,**_source_states(source_type,state,evidence))
+        if source_type in ("grade","type","seed"):
+            entry.update(radius_km=args[3], term=args[2])
+        ledger.append(entry)
+    meta["channels"] = dict(Counter(r.get("retrieval_channel","other") for r in results.values()))
+    counts = Counter(t["state"] for t in ledger)
+    meta.update(events=dict(events), outcomes=dict(counts), skipped=counts["rejected"],
+                timed_out=counts["queue_timeout"] + counts["upstream_timeout"],
+                errors=sum(n for k,n in counts.items() if k not in
+                           {"rejected","queue_timeout","upstream_timeout","ok","empty"}))
     city["discovery"] = dict(meta,returned=len(results))
     return tuple(results.values())

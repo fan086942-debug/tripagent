@@ -25,7 +25,7 @@ def _table(endpoint, coordinates, hour):
         time.sleep(wait)
     _next_request = time.monotonic() + 1.05
     try:
-        return fetch_json(f"{endpoint}/table/v1/driving/{coordinates}?generate_hints=false", timeout=6)
+        return fetch_json(f"{endpoint}/table/v1/driving/{coordinates}?generate_hints=false&annotations=duration,distance", timeout=6)
     except HTTPError as exc:
         if exc.code == 429:
             delay = exc.headers.get("Retry-After", "") if exc.headers else ""
@@ -45,7 +45,15 @@ def road_matrix(points: list[Place]) -> dict[tuple[str, str], int]:
     merged = MixedTimes(fallback)
     merged.update(times)
     merged.amap_pairs = frozenset(times)
+    merged.distances = {k:v for k,v in getattr(fallback,"distances",{}).items() if k not in times}
+    merged.distances.update(getattr(times,"distances",{}))
     return merged
+
+
+class RoadTimes(dict):
+    def __init__(self):
+        super().__init__()
+        self.distances = {}
 
 
 class MixedTimes(dict):
@@ -83,7 +91,7 @@ def _osrm(points):
         size = len(coordinates)
         if any(len(row) != size for row in [sources, targets, times, *times]):
             return {}
-        result = {}
+        result = RoadTimes()
         for i, start in enumerate(coordinates):
             for j, end in enumerate(coordinates):
                 seconds = times[i][j]
@@ -93,6 +101,12 @@ def _osrm(points):
                         and 0 <= targets[j]["distance"] <= 500):
                     continue
                 result[start, end] = math.ceil(seconds / 60)
+                try:
+                    meters = data["distances"][i][j]
+                except (KeyError, TypeError, IndexError):
+                    continue
+                if type(meters) in (int, float) and 0 < meters < 100_000_000:
+                    result.distances[start,end] = meters / 1000
         return result
     except (OSError, HTTPException, ValueError, KeyError, TypeError, IndexError, OverflowError):
         return {}

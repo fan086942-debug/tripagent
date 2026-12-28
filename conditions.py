@@ -59,24 +59,24 @@ def hours_for(p,weekday):
     return windows(p.opening_note,weekday)
 
 
-@hourly_cache(64)
+@hourly_cache(64, fallback=dict)
 def mapped_hours(lat,lon):
     endpoint = os.getenv("TRIPAGENT_OVERPASS_URL","https://overpass-api.de/api/interpreter")
     if not endpoint:
         return {}
     query = (f'[out:json][timeout:5];nwr(around:15000,{lat},{lon})["opening_hours"]["name"]'
              '[~"^(tourism|leisure|amenity)$"~"^(attraction|gallery|museum|park|garden|zoo|aquarium|theme_park|marketplace|viewpoint)$"];out center 200;')
-    try:
-        rows = fetch_json(endpoint+"?"+urlencode({"data":query}), timeout=4)["elements"]
-        result = {}
-        for row in rows:
-            tags = row["tags"]
-            loc = row.get("center",row)
-            for name in {tags.get("name:zh"),tags.get("name")} - {None}:
-                result.setdefault(name,[]).append((loc["lat"],loc["lon"],tags["opening_hours"],f'https://www.openstreetmap.org/{row["type"]}/{row["id"]}'))
-        return result
-    except (OSError,KeyError,TypeError,AttributeError,ValueError):
-        return {}
+    response = fetch_json(endpoint+"?"+urlencode({"data":query}), timeout=4)
+    if response.get("remark"):
+        raise ValueError("Overpass returned an incomplete response")
+    rows = response["elements"]
+    result = {}
+    for row in rows:
+        tags = row["tags"]
+        loc = row.get("center",row)
+        for name in {tags.get("name:zh"),tags.get("name")} - {None}:
+            result.setdefault(name,[]).append((loc["lat"],loc["lon"],tags["opening_hours"],f'https://www.openstreetmap.org/{row["type"]}/{row["id"]}'))
+    return result
 
 
 def enrich_hours(city,places):
@@ -94,25 +94,22 @@ def enrich_hours(city,places):
     return tuple(map(enrich,places))
 
 
-@hourly_cache(64)
+@hourly_cache(64, fallback=dict)
 def forecast(lat,lon,today):
     query = urlencode(dict(latitude=lat,longitude=lon,timezone="auto",forecast_days=16,
                            daily="precipitation_probability_max,sunrise,sunset"))
-    try:
-        data = fetch_json("https://api.open-meteo.com/v1/forecast?"+query,timeout=3)["daily"]
-        result = {}
-        for day,rain,rise,setting in zip(data["time"],data["precipitation_probability_max"],data["sunrise"],data["sunset"]):
-            if type(rain) not in (int,float) or not 0<=rain<=100:
-                continue
-            hint = {"rain":round(rain)}
-            if rise and setting:
-                for k,v in (("sunrise",rise),("sunset",setting)):
-                    h,m = map(int,v.split("T")[1].split(":")[:2])
-                    hint[k]=h*60+m
-            result[day]=hint
-        return result
-    except (OSError,ValueError,IndexError,TypeError,KeyError):
-        return {}
+    data = fetch_json("https://api.open-meteo.com/v1/forecast?"+query,timeout=3)["daily"]
+    result = {}
+    for day,rain,rise,setting in zip(data["time"],data["precipitation_probability_max"],data["sunrise"],data["sunset"]):
+        if type(rain) not in (int,float) or not 0<=rain<=100:
+            continue
+        hint = {"rain":round(rain)}
+        if rise and setting:
+            for k,v in (("sunrise",rise),("sunset",setting)):
+                h,m = map(int,v.split("T")[1].split(":")[:2])
+                hint[k]=h*60+m
+        result[day]=hint
+    return result
 
 
 def travel_weather(city,trip):

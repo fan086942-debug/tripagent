@@ -12,22 +12,19 @@ HUBS = {"飞机":("aeroway:aerodrome","机场"),"火车":("railway:station","火
 HUBS["高铁"] = ("railway:station","高铁停靠站")
 
 
-@hourly_cache(64)
+@hourly_cache(64, fallback=list)
 def terminals(lat,lon,types):
     params = dict(lat=lat,lon=lon,radius=50,limit=50,osm_tag=list(types))
-    try:
-        data=fetch_json("https://photon.komoot.io/reverse?"+urlencode(params,doseq=True),timeout=4)
-        hits=[]
-        for feature in data["features"]:
-            p=feature["properties"]
-            name=p.get("name","")
-            if not name or p.get("station")=="subway" or "地铁" in name:
-                continue
-            x,y=feature["geometry"]["coordinates"]
-            hits.append(dict(name=name,latitude=y,longitude=x,tag=f'{p.get("osm_key")}:{p.get("osm_value")}'))
-        return hits
-    except (OSError,KeyError,ValueError,TypeError):
-        return []
+    data=fetch_json("https://photon.komoot.io/reverse?"+urlencode(params,doseq=True),timeout=4)
+    hits=[]
+    for feature in data["features"]:
+        p=feature["properties"]
+        name=p.get("name","")
+        if not name or p.get("station")=="subway" or "地铁" in name:
+            continue
+        x,y=feature["geometry"]["coordinates"]
+        hits.append(dict(name=name,latitude=y,longitude=x,tag=f'{p.get("osm_key")}:{p.get("osm_value")}'))
+    return hits
 
 
 def endpoints(city,days):

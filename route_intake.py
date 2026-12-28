@@ -1,9 +1,9 @@
 """Only propose a route when the traveler names several visits."""
 import re
 
-from intelligence import extract, explicit_destination, NEGATED_VISIT, NUMBERS, NUMBER
+from intelligence import extract, explicit_destination, NEGATED_VISIT, NUMBERS, NUMBER, without_declined_activities
 from multi_intent import detect_intent
-from localities import is_locality
+from localities import SCENIC_SUFFIXES, is_locality
 from international import country_hints
 
 _LENGTH = re.compile(r"(?:市)?\s*(?:游玩|玩|停留|待|逛|游)?\s*" + NUMBER + r"\s*天")
@@ -48,8 +48,16 @@ def suggest_stops(text, intent, total=None):
 def route_intake(text, current=""):
     cleaned,hints = country_hints(text)
     result = _intake(cleaned,current, bool(hints))
+    fields = result["fields"]
+    generic = r"(?:" + "|".join((*SCENIC_SUFFIXES, "村寨")) + r")(?:逛逛|看看|玩玩|走走|游玩)?"
+    if not current and not fields.get("stops") and re.fullmatch(
+            generic, (fields.get("destination") or cleaned).strip(" 。！？")):
+        fields.pop("destination", None)
+        result.pop("route", None)
+        result["notes"].append("请补充具体的景区名称或所在城市。")
+        if "destination" not in result["confirm"]:
+            result["confirm"].append("destination")
     if hints:
-        fields=result["fields"]
         if fields.get("destination") in hints:
             fields["destination"]=hints[fields["destination"]]
         for stop in fields.get("stops",[]):
@@ -65,11 +73,14 @@ def route_intake(text, current=""):
 
 def _intake(text, current, qualified):
     result = extract(text, current)
+    text = without_declined_activities(text)
     intent = detect_intent(text)
     fields = result["fields"]
     kind = intent["kind"]
     excluded = intent.pop("rejected", [])
-    rejected = bool(excluded or NEGATED_VISIT.search(text))
+    # Rejecting an activity alone is not a request to replace the city.
+    location_text = re.sub(NEGATED_VISIT.pattern + r"\s*(?:博物馆|自然景点|文化景点|美术馆|古迹|爬山|拍照)", "", text)
+    rejected = bool(excluded or NEGATED_VISIT.search(location_text))
     if current and not rejected:
         return result
     endpoints = intent["origin"] or intent["return_to"]

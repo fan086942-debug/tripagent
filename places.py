@@ -1,6 +1,7 @@
 """Replaceable destination and routing data. Only configured endpoints are called."""
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from map_cache import hourly_cache
+from map_details import map_fields
 from schemas import MAX_DAYS
 import json
 import math
@@ -34,9 +35,17 @@ class Place:
     updated: str | None
     opening_note: str | None = None
     hours_url: str | None = None
+    keytag: str | None = None
+    rating: float | None = None
+    opentime_week: str | None = None
+    retrieval_channel: str | None = None
 
     def snapshot(self):
-        return asdict(self)
+        row = vars(self).copy()
+        for key in ("keytag", "rating", "opentime_week", "retrieval_channel"):
+            if row[key] is None:
+                del row[key]
+        return row
 
 
 def fetch_json(url, data=None, timeout=12):
@@ -208,7 +217,10 @@ def osm_places(latitude, longitude):
     for selector in selectors:
         query += f'nwr{around}{selector}["name"];out center 38;'
     endpoint = os.getenv("TRIPAGENT_OVERPASS_URL", "https://overpass-api.de/api/interpreter")
-    rows = fetch_json(endpoint + "?" + urlencode({"data": query}), timeout=9).get("elements", [])
+    response = fetch_json(endpoint + "?" + urlencode({"data": query}), timeout=9)
+    if response.get("remark"):
+        raise ValueError("Overpass returned an incomplete response")
+    rows = response["elements"]
     result = {}
     for row in rows:
         tags = row["tags"]
@@ -235,19 +247,14 @@ def osm_places(latitude, longitude):
                       None, (), None, OSM_SOURCE, f"https://www.openstreetmap.org/{pid}", None,
                       tags.get("opening_hours"))
         result.setdefault(name.casefold(), place)
-    if not result:
-        raise ValueError("该城市附近的可用地点资料不足，请尝试附近城市。")
     return tuple(result.values())
 
 
-@hourly_cache(maxsize=32)
-def nearby(latitude, longitude):
+@hourly_cache(32, fallback=tuple, source="places.nearby.wiki")
+def _nearby_wiki(latitude, longitude):
     query = urlencode({"action": "query", "list": "geosearch", "gscoord": f"{latitude}|{longitude}",
                        "gsradius": 9500, "gslimit": 450, "format": "json"})
-    try:
-        entries = fetch_json("https://zh.wikipedia.org/w/api.php?" + query, timeout=7)["query"]["geosearch"]
-    except (OSError, KeyError, ValueError):
-        entries = []
+    entries = fetch_json("https://zh.wikipedia.org/w/api.php?" + query, timeout=7)["query"]["geosearch"]
     types = [("文化", "博物馆|美术馆|艺术馆|展览馆|纪念馆|图书馆|美術館|博物館"),
              ("休闲", "动物园|水族馆|游乐园|科学馆|海洋馆|動物園|水族館"),
              ("文化", "古城|老街|古镇|古村|历史街区|故城|文庙|祠堂|古迹|城墙|遗址公园|旧址纪念馆|非遗|民俗|书院|会馆"),
@@ -275,24 +282,44 @@ def nearby(latitude, longitude):
                                     entry["lat"], entry["lon"], 75, None, (), None, "维基百科 · 附近条目",
                                     "https://zh.wikipedia.org/?curid=" + pid, None))
                 break
+    return tuple(result[:80])
+
+
+@hourly_cache(32, fallback=tuple, source="places.nearby.osm")
+def _nearby_osm(latitude, longitude):
+    return osm_places(latitude, longitude)
+
+
+def nearby(latitude, longitude):
+    # Cache each provider separately: a partial result must not suppress recovery.
+    result = _nearby_wiki(latitude, longitude)
     if len(result) >= 6:
-        return tuple(result[:80])
-    try:
-        by_name = {p.name: p for p in result}
-        for place in osm_places(latitude, longitude):
-            by_name.setdefault(place.name, place)
-        return tuple(by_name.values())
-    except (OSError, ValueError, KeyError):
-        return tuple(result)
+        return result
+    by_name = {p.name: p for p in result}
+    for place in _nearby_osm(latitude, longitude):
+        by_name.setdefault(place.name, place)
+    return tuple(by_name.values())
+
+
+def _clear_nearby():
+    _nearby_wiki.cache_clear()
+    _nearby_osm.cache_clear()
+    osm_places.cache_clear()
+
+
+nearby.cache_clear = _clear_nearby
 
 
 def destination_location(destination):
-    from localities import baisha_anchor, near_anchor, is_locality, resolve_locality
+    from localities import baisha_anchor, near_anchor, is_locality, resolve_locality, SCENIC_SUFFIXES
     city_name, _, country = destination.replace("，", ",").partition(",")
     from matching import namesakes, PREFECTURES, split_region
     from localities import administrative_location
     foreign = international_city(city_name, country)
-    located = None if foreign else amap_service.geocode(city_name.strip(), country.strip())
+    local_name = city_name.strip()
+    domestic = country.strip().casefold() in ("","中国","中国大陆","china","cn")
+    scenic = domestic and local_name.endswith(SCENIC_SUFFIXES)
+    located = None if foreign or scenic else amap_service.geocode(local_name, country.strip())
     anchor = baisha_anchor(destination)
     if located and (not anchor or near_anchor(anchor,located) and located["name"] == anchor["name"]):
         return located
@@ -312,10 +339,10 @@ def destination_location(destination):
             city = administrative_location(province, parent, choice["label"])
         if not city:
             raise ValueError("暂未核实所选区县的地图位置，请换用所在城市或稍后重试。")
-    elif is_locality(destination) and split_region(destination)[1] not in PREFECTURES:
-        city = resolve_locality(destination, strict=True)
+    elif domestic and is_locality(local_name) and split_region(local_name)[1] not in PREFECTURES:
+        city = resolve_locality(local_name, strict=True)
         if not city:
-            raise ValueError("未查到与该名称及行政区划匹配的地点，请核对地名或选择附近城镇。")
+            raise ValueError("未查到与该名称及行政区划匹配的地点，请补充所在省市或区县。")
     else:
         city = find_city(city_name.strip(), country.strip())
     return {"name": city["name"], "latitude":city["latitude"], "longitude":city["longitude"],
@@ -335,7 +362,7 @@ def online_destination(destination):
             kind=_visitor_type(row)
             if kind:
                 places.append(Place(row["id"],row["name"],*kind,row["latitude"],row["longitude"],
-                                    75,None,(),None,row["source"],row["source_url"],None))
+                                    75,None,(),None,row["source"],row["source_url"],None, **map_fields(row)))
         if len(places)>=6:
             return city,tuple(places)
         known={p.name for p in places}
@@ -380,10 +407,7 @@ def load_destination(destination, minimum=6):
         # nearby() stops at the encyclopedia when it finds six sites. For longer
         # trips try actual mapped attractions before adding editorial suggestions.
         if 6 <= len(points) < minimum and all(p.id.startswith("wiki-") for p in points):
-            try:
-                mapped = osm_places(city["latitude"], city["longitude"])
-            except (OSError, ValueError, KeyError, TypeError):
-                mapped = ()
+            mapped = _nearby_osm(city["latitude"], city["longitude"])
             seen = {p.name.casefold() for p in points}
             points += tuple(p for p in mapped if p.theme != "美食" and p.name.casefold() not in seen
                             and within_area(city, p.latitude, p.longitude))

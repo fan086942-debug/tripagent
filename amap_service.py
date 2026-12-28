@@ -21,7 +21,9 @@ from urllib.request import urlopen
 
 import amap_budget
 import amap_disk
-from boundaries import country_at, province_at, within_area
+from place_photos import remember_poi
+from map_cache import LocalDenial, SingleFlight, provider_lock, record_event, report_failure, stage
+from boundaries import coastal_center, country_at, province_at, within_area
 from site_rules import VENUE, folded, non_visit
 
 log = logging.getLogger("tripagent.amap")
@@ -70,7 +72,43 @@ def _ledger():
         yield db
 
 
-def _reserve(path="other", *, pace=False):
+def _month_usage(db, day):
+    """Reconstruct local month-to-date spend, including pre-endpoint ledgers."""
+    month = day[:7]
+    totals, endpoints, known = {}, {}, {}
+    if db is not None:
+        bounds = (month+"-01", month+"-31")
+        totals = dict(db.execute("SELECT day,calls FROM usage WHERE day BETWEEN ? AND ?", bounds))
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='endpoints'").fetchone():
+            for date, path, calls in db.execute(
+                    "SELECT day,path,calls FROM endpoints WHERE day BETWEEN ? AND ?", bounds):
+                if not isinstance(calls, int) or calls < 0:
+                    raise ValueError("invalid endpoint count")
+                endpoints[path] = endpoints.get(path, 0) + calls
+                known[date] = known.get(date, 0) + calls
+    # Missing history cannot safely be assigned to one bucket. Count it
+    # once in total attempts, but reserve capacity in both service budgets.
+    unattributed = sum(max(0, n - known.get(d, 0)) for d, n in totals.items())
+    grouped = {"search": 0, "lbs": 0, "unknown": unattributed}
+    for path, calls in endpoints.items():
+        grouped[amap_budget.service_group(path)] += calls
+    limits = amap_budget.monthly_limits()
+    remaining = {key: max(0, limit-grouped[key]-grouped["unknown"]) for key, limit in limits.items()}
+    return dict(month=month, scope="local_ledger", attempts=sum(grouped.values()), endpoints=endpoints,
+                service_attempts=grouped, limits=limits, remaining=remaining)
+
+
+def usage_month():
+    """Local budget only. The provider and other installations may have additional usage."""
+    day = _today()
+    if not QUOTA_DB.exists():
+        return _month_usage(None, day)
+    with closing(sqlite3.connect(QUOTA_DB.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+        db.execute("BEGIN")
+        return _month_usage(db, day)
+
+
+def _reserve(path="other", *, pace=False, on_error=None):
     """Debit before sending. Counters survive restarts, failed requests and multiple workers."""
     try:
         limit = _daily_limit()
@@ -81,6 +119,9 @@ def _reserve(path="other", *, pace=False):
         with _ledger() as db:
             db.execute("BEGIN IMMEDIATE")
             day = _today()
+            remaining = _month_usage(db, day)["remaining"]
+            if remaining.get(amap_budget.service_group(path), min(remaining.values())) <= 0:
+                return False
             if db.execute("SELECT 1 FROM endpoints WHERE day=? AND path=? AND exhausted=1",
                           (day, path)).fetchone():
                 return False
@@ -115,6 +156,8 @@ def _reserve(path="other", *, pace=False):
         return True
     except (sqlite3.Error, OSError, ValueError, OverflowError):
         log.warning("AMap budget unavailable, skipping request")
+        if on_error:
+            on_error()
         return False
 
 
@@ -148,10 +191,10 @@ def usage_today():
 
 
 def can_afford(n):
-    """Distance preflight only. Each actual call must still win an atomic reservation."""
+    """Matrix preflight. n includes hospitality slots for the shared limits only."""
     path = "v3/distance"
     token = key()
-    if not token or n > amap_budget.remaining():
+    if not token or n <= 0 or n > amap_budget.remaining():
         return False
     identity = sha256(token.encode()).digest()
     with _lock:
@@ -159,7 +202,9 @@ def can_afford(n):
             return False
     try:
         usage = usage_today()
-        return path not in usage["exhausted"] and usage["attempts"] + n <= _daily_limit()
+        distances = max(1, n - amap_budget.hospitality_reserve())
+        return (path not in usage["exhausted"] and usage["attempts"] + n <= _daily_limit()
+                and distances <= usage_month()["remaining"]["lbs"])
     except (sqlite3.Error, OSError, ValueError, OverflowError):
         return False
 
@@ -177,7 +222,22 @@ def key():
 
 
 def mainland(city):
-    return city.get("country_code") == "CN" and country_at(city.get("latitude"), city.get("longitude")) == "CN"
+    return city.get("country_code") == "CN" and (
+        country_at(city.get("latitude"), city.get("longitude")) == "CN" or bool(coastal_center(city)))
+
+
+def _searchable(city, center):
+    if city.get("country_code") != "CN":
+        stage("amap_outside")
+        return False
+    if not mainland(city) or not (within_area(city, *center) or
+        (tuple(center) == (city["latitude"], city["longitude"]) and coastal_center(city))):
+        stage("amap_scope_rejected")
+        return False
+    if not key():
+        stage("amap_disabled")
+        return False
+    return True
 
 
 class _ResponseCache:
@@ -186,7 +246,7 @@ class _ResponseCache:
         self.rows = OrderedDict()
         self.routes = OrderedDict()
         self.lock = Lock()
-        self.stripes = [Lock() for _ in range(64)]
+        self.flights = SingleFlight()
 
     def cache_clear(self):
         with self.lock:
@@ -197,18 +257,20 @@ class _ResponseCache:
         cache_key = identity, path, sha256(query.encode()).digest()
         rows = self.routes if path == "v3/distance" else self.rows
         capacity = 96 if rows is self.routes else 288
-        # Identical concurrent requests share a single outbound call.
-        with self.stripes[hash(cache_key) % len(self.stripes)]:
+
+        def load():
             with self.lock:
                 entry = rows.get(cache_key)
                 if entry and time.monotonic() < entry[0]:
                     rows.move_to_end(cache_key)
                     amap_budget.record(path, "cache_hit" if entry[1] else "negative_hit")
+                    record_event("cache_hit" if entry[1] else "backoff")
                     return entry[1]
             saved = amap_disk.access(QUOTA_DB.parent,cache_key)
             if saved:
                 result, ttl = saved
                 amap_budget.record(path,"disk_cache_hit")
+                record_event("cache_hit")
             else:
                 result, ttl = _send(identity, path, query)
                 if result and ttl==86400:
@@ -221,6 +283,18 @@ class _ResponseCache:
                         rows.popitem(last=False)
             return result
 
+        try:
+            data, shared = self.flights.run((cache_key, amap_budget.request_scope()), load)
+        except LocalDenial:
+            record_event("quota")
+            return {}
+        if shared:
+            amap_budget.record(path, "shared_wait")
+            if data:
+                # Retain the original aggregate metric for all successful free reads.
+                amap_budget.record(path, "cache_hit")
+        return data
+
 
 _cached = _ResponseCache()
 
@@ -230,7 +304,12 @@ def _request(path, **params):
     if not token:
         amap_budget.record(path, "disabled")
         return {}
-    return _cached.fetch(sha256(token.encode()).digest(), path, urlencode(sorted(params.items())))
+    data = _cached.fetch(sha256(token.encode()).digest(), path, urlencode(sorted(params.items())))
+    # Even a valid zero-result response contains a status. Empty objects
+    # here mean a provider rejection, transport failure or local quota.
+    if not data:
+        report_failure("amap." + path)
+    return data
 
 
 def _cooling(identity, path):
@@ -254,27 +333,59 @@ def _error_category(exc):
 
 
 def _send(identity, path, query):
-    with _lock:
+    with provider_lock(_lock):
         if _cooling(identity, path):
             amap_budget.record(path, "cooldown")
+            record_event("backoff")
             return {}, 0
         token = key()
         if not token or sha256(token.encode()).digest() != identity:
             amap_budget.record(path, "disabled")
+            record_event("provider_error")
             return {}, 0
-        if not amap_budget.reserve(path, lambda route: _reserve(route, pace=True)):
+        checked_day = False
+        ledger_error = False
+
+        def unavailable():
+            nonlocal ledger_error
+            ledger_error = True
+
+        def reserve_day(route):
+            nonlocal checked_day
+            checked_day = True
+            return _reserve(route, pace=True, on_error=unavailable)
+
+        if not amap_budget.reserve(path, reserve_day):
+            if not checked_day:
+                # A trip/city cap must not spill over to another user's budget.
+                raise LocalDenial()
+            record_event("provider_error" if ledger_error else "quota")
             return {}, 0
     url = "https://restapi.amap.com/" + path + "?" + query + "&" + urlencode({"key": token})
     try:
+        stage("amap_sent")
         with urlopen(url, timeout=3) as response:
             data = json.loads(response.read(1500000))
     except (OSError, ValueError, HTTPException) as exc:
         category = _error_category(exc)
+        if (category in {"timeout", "transport_error", "http_502", "http_503", "http_504"}
+                and path in {"v5/place/around","v5/place/text"} and amap_budget.may_recover()):
+            # Retry under the same single-flight owner, with a second atomic debit.
+            # A rejected request, valid zero, or a retry itself cannot recurse.
+            amap_budget.record(path, category)
+            stage("amap_retry")
+            with amap_budget.discovery_channel("recovery"):
+                data, ttl = _send(identity, path, query)
+            if data:
+                stage("amap_recovered")
+                data = dict(data, _recovered=True)
+            return data, ttl
         with _lock:
             _blocked[identity, path] = time.monotonic() + 20
         # HTTPError strings may contain a URL with the private key.
         log.warning("AMap request unavailable endpoint=%s cause=%s", path, category)
         amap_budget.record(path, category)
+        record_event("upstream_timeout" if category == "timeout" else "provider_error")
         return {}, 0
     if isinstance(data, dict) and str(data.get("status")) == "1":
         return data, 600 if path == "v3/distance" else 86400
@@ -282,6 +393,7 @@ def _send(identity, path, query):
     code = code if re.fullmatch(r"[0-9]{5}", code) else "invalid"
     log.warning("AMap rejected endpoint=%s code=%s", path, code)
     amap_budget.record(path, "rejected_" + code)
+    record_event("quota" if code in {"10003", "10021"} else "provider_error")
     with _lock:
         if code == "10003":
             _exhausted(path)
@@ -377,61 +489,139 @@ def geocode(name,country=""):
 
 
 def search(city,center,group,keyword=""):
-    if not key() or not mainland(city) or not within_area(city,*center):
+    if not _searchable(city, center):
         return ()
     types,radius={"sights":("110000|140100|140200|140300",30000),
                   "hotel":("100000",12000),"food":("050100|050200|050300|050800",8000)}[group]
     params=dict(location=_position(*center),page_size=25)
+    if group in ("sights","food"):
+        params.update(show_fields="business,photos" if group=="sights" else "business")
     if keyword:
         params.update(keywords=keyword,region=city["name"],city_limit="true")
         data=_request("v5/place/text",**params)
     else:
-        params.update(types=types,radius=radius,sortrule="weight")
+        params.update(types=types,radius=radius,sortrule="distance" if group=="food" else "weight")
         data=_request("v5/place/around",**params)
     return _pois(city, data, group, requested=keyword)
 
 
 def discover(city, center, keyword, radius_km):
     """Search one keyword around a WGS84 centre. v5 accepts up to 50,000 m."""
-    from scenic import distance
-
     term = " ".join(keyword.split())
     if (not term or "|" in term or len(term)>80 or not 0 < radius_km <= 50
-            or not mainland(city) or not key() or not within_area(city, *center)):
+            or not _searchable(city, center)):
         return ()
-    data = _request("v5/place/around", location=_position(*center), keywords=term,
+    data = _request("v5/place/around", location=_position(*center), keywords=term, show_fields="business,photos",
                     page_size=25, radius=math.ceil(radius_km*1000), sortrule="weight")
+    return _discover_rows(city, center, data, radius_km, "base")
+
+
+def supplemental(city, channel, term, radius_km):
+    center = city["latitude"], city["longitude"]
+    if (channel not in {"grade","type","seed"} or not 0 < radius_km <= 50
+            or not _searchable(city,center) or amap_budget.expansion_mode()=="base"):
+        return ()
+    if channel != "grade" and (not term or len(term)>80 or "|" in term):
+        return ()
+    params = dict(location=_position(*center), page_size=25, show_fields="business,photos")
+    if channel == "seed":
+        params.update(region=city.get("adcode") or city["name"], city_limit="true", keywords=term)
+        path = "v5/place/text"
+    else:
+        params.update(radius=math.ceil(radius_km*1000), sortrule="weight")
+        if channel == "grade":
+            params.update(types="110201|110202|110203")
+        else:
+            params.update(keywords=term)
+        path = "v5/place/around"
+    with amap_budget.discovery_channel(channel):
+        data = _request(path, **params)
+    return _discover_rows(city, center, data, radius_km, channel, term if channel=="seed" else "")
+
+
+def _discover_rows(city, center, data, radius_km, channel, requested=""):
+    from scenic import distance
     origin = dict(latitude=center[0], longitude=center[1])
-    return tuple(dict(row, tag="tourism:"+row["tourism"]) for row in _pois(city, data, "sights")
-                 if distance(origin, row) <= radius_km)
+    if not isinstance(data.get("pois"), list):
+        stage("amap_failed")
+        if data:
+            record_event("provider_error")
+        return ()
+    stage("amap_raw", len(data["pois"]))
+    eligible = _pois(city, data, "sights", requested=requested)
+    stage("amap_filtered", len(data["pois"])-len(eligible))
+    hits = []
+    for row in eligible:
+        if distance(origin, row)>radius_km:
+            stage("amap_radius_rejected")
+            continue
+        if requested and folded(row["name"]) != folded(requested):
+            stage("amap_seed_mismatch")
+            continue
+        hits.append(dict(row, tag="tourism:"+row["tourism"],
+                         retrieval_channel="recovery" if data.get("_recovered") else channel))
+    stage("amap_returned", len(hits))
+    return tuple(hits)
 
 
 _NON_VISIT = re.compile(r"住宿服务|餐饮服务|购物服务|交通设施服务|商务住宅|生活服务|公司企业|医疗保健服务")
 
 
+def _business(raw):
+    """Advisory evidence only. Neither averages nor opening text imply a ticket price."""
+    result = {}
+    if not isinstance(raw, dict):
+        return result
+    for field in ("keytag","opentime_week"):
+        value = raw.get(field)
+        if isinstance(value,str) and value.strip() and len(value)<=1024:
+            result[field] = value.strip()
+    try:
+        rating = float(str(raw.get("rating")))
+        if 0 < rating <= 5:
+            result["rating"] = rating
+    except ValueError:
+        pass
+    return result
+
+
 def _pois(city, data, group, *, requested=""):
     result=[]
     for row in _rows(data,"pois"):
+        business = _business(row.get("business"))
+        if group=="sights":
+            for field in ("keytag","opentime_week","rating"):
+                if isinstance(row.get("business"),dict) and field in row["business"]:
+                    stage("amap_raw_"+field)
+                if field in business:
+                    stage("amap_parsed_"+field)
         point=_point(row)
         name=row.get("name")
+        if not point:
+            stage("amap_unverified_point")
         if not point or not isinstance(name,str) or not name.strip() or not isinstance(row.get("id"),str):
             continue
         if re.search("停车场|售票处|检票口|出入口|游客中心|已关闭|暂停营业|卫生间|服务中心|管理处|专用通道",name):
+            stage("amap_non_visit")
             continue
         state=row.get("pname") or ""
         if not isinstance(state,str) or not within_area(city,*point,province=state):
+            stage("amap_area_rejected")
             continue
         category=folded(str(row.get("type","")))
         if group == "sights":
             # A hotel can house a museum, while a museum-branded hotel is lodging.
             title = folded(name)
-            if non_visit(title) or title.endswith("门店"):
+            if non_visit(title) or title.endswith("门店") or re.search(
+                    r"(?:金库[壹贰叁肆伍陆柒捌玖拾\d]+|会议室|厨房|客房|磁浮站|磁悬浮站|站\((?:磁浮|磁悬浮)\))$",title):
+                stage("amap_non_visit")
                 continue
             venue = VENUE.search(title) or VENUE.search(category)
             if _NON_VISIT.search(category):
                 explicit = folded(requested) == title and re.search(
                     r"(?:古街|古镇|历史街区|会馆|园林|大巴扎|夜市|遗址|寺|宫|塔|阁|桥)$",title)
                 if not venue and not explicit:
+                    stage("amap_category_rejected")
                     continue
         if group=="hotel":
             kind="hostel" if re.search("青旅|青年旅",name) else "guest_house" if re.search("民宿|客栈",name) else "hotel"
@@ -440,10 +630,13 @@ def _pois(city, data, group, *, requested=""):
         else:
             kind="museum" if venue else "park" if re.search("公园|森林|湿地|自然保护区",category+title) else "attraction"
         result.append(dict(id="amap-"+row["id"],name=name.strip(),country_code="CN",province=state,
+                           business=business,retrieval_channel="base",
                            latitude=point[0],longitude=point[1],tourism=kind,
                            kind="快餐店" if "快餐" in category else "餐馆" if group=="food" else "景点",
                            opening_hours=None,source="高德地图",source_url="https://uri.amap.com/marker?"+
                            urlencode({"position":row["location"],"name":name,"src":"TripAgent"})))
+        if group == "sights":
+            remember_poi(result[-1], row.get("photos"))
     return tuple(result)
 
 

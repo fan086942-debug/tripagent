@@ -32,19 +32,18 @@ def article_photos(lat, lon):
                       timeout=2).get("query",{}).get("pages",[])
 
 
-@hourly_cache(64)
+@hourly_cache(64, fallback=list)
 def flickr_photos(lat,lon):
     # Keep the credential server-side and out of exception logging.
     params = dict(method="flickr.photos.search",api_key=os.environ["TRIPAGENT_FLICKR_KEY"],
                   lat=lat,lon=lon,radius=32,radius_units="km",media="photos",content_type=1,
                   safe_search=1,license="4,5",has_geo=1,sort="interestingness-desc",
                   extras="license,date_taken,owner_name,geo,url_l",per_page=40,format="json",nojsoncallback=1)
-    try:
-        response = fetch_json("https://www.flickr.com/services/rest/?"+urlencode(params),timeout=3)
-    except (OSError,ValueError):
-        return []
+    response = fetch_json("https://www.flickr.com/services/rest/?"+urlencode(params),timeout=3)
+    if response.get("stat") == "fail":
+        raise ValueError("Flickr unavailable")
     result = []
-    for row in response.get("photos",{}).get("photo",[]):
+    for row in response["photos"]["photo"]:
         try:
             license_name = {"4":"CC BY 2.0","5":"CC BY-SA 2.0"}[str(row["license"])]
             if int(row["accuracy"])<11 or not row["title"] or str(row.get("datetakenunknown"))=="1":

@@ -11,7 +11,7 @@ import amap_service
 from boundaries import within_area
 from mobility import outing_transport
 from photography import subject
-from site_rules import non_visit
+from site_rules import non_visit, unavailable, support_only
 
 CATALOG = json.loads(Path(__file__).with_name("nature_catalog.json").read_text(encoding="utf-8"))
 
@@ -24,6 +24,7 @@ def distance(city, row):
 
 def discover(city, places, trip):
     from discovery import local_radius
+    from map_details import map_fields
     if "latitude" not in city:
         return ()
     province = city.get("province") or ""
@@ -35,6 +36,8 @@ def discover(city, places, trip):
     known = {p.name for p in places if p.latitude is not None and p.longitude is not None}
     for name in dict.fromkeys(trip.must):
         if non_visit(name) and name not in known:
+            if unavailable(name):
+                raise ValueError(f"「{name}」标注为未开放，请核实开放状态或改选其他地点。")
             raise ValueError(f"「{name}」是配套设施，请改填要参观的地点全名。")
         if name in known or any(row["name"] == name for row in rows):
             continue
@@ -51,7 +54,8 @@ def discover(city, places, trip):
     candidates = {}
     for row in rows:
         name = row["name"]
-        if non_visit(name) or infrastructure(name) or name in candidates or name in known or any(s in name for s in trip.avoid):
+        if (non_visit(name) or infrastructure(name) or name in candidates or name in known
+                or (name not in trip.must and support_only(name)) or any(s in name for s in trip.avoid)):
             continue
         if not within_area(city, row["latitude"], row["longitude"], country=row.get("country_code"),
                            province=row.get("province")):
@@ -73,7 +77,7 @@ def discover(city, places, trip):
         return ()
     center = Place("center",city["name"],"城市","",False,city["latitude"],city["longitude"],0,None,(),None,"GeoNames",None,None)
     points = [Place(f"out-{i}", r["name"],r["kind"],r.get("theme","自然"),r.get("indoor",False),r["latitude"],r["longitude"],
-                    240,None,(),None,r["source"],r["source_url"],None) for i,r in enumerate(ordered)]
+                    240,None,(),None,r["source"],r["source_url"],None,**map_fields(r)) for i,r in enumerate(ordered)]
     routes = road_matrix([center, *points])
     options = []
     local = []
@@ -103,7 +107,7 @@ def discover(city, places, trip):
             continue
         # Unknown peaks may be geographic records only. Never auto-schedule them.
         auto = row["curated"] or (routed and out >= 25 and row.get("tourism")=="attraction")
-        options.append(dict(place=vars(point), km=row["km"], routed=routed, auto=auto, **travel))
+        options.append(dict(place=point.snapshot(), km=row["km"], routed=routed, auto=auto, **travel))
     city["excursions"] = options
     return tuple(local)
 
@@ -125,7 +129,9 @@ def choose_days(city, trip, base, revision):
     chosen = list(required)
     nature = "自然" in trip.themes or ("摄影" in trip.themes and "文化" not in trip.themes)
     if available > len(chosen) and (nature or (not trip.themes and trip.days >= 2)):
-        eligible = [r for r in options if r["auto"] and r not in chosen
+        # Keep remote trips available on request without spending a local day
+        # travelling to a different region solely on a broad nature preference.
+        eligible = [r for r in options if r["auto"] and r not in chosen and r["km"] <= 120
                     and (not trip.themes or r["place"].get("theme","自然") in trip.themes
                          or "摄影" in trip.themes)]
         def outing_rank(r):

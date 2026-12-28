@@ -35,14 +35,22 @@ _LOCAL = {
     ),
 }
 _SUFFIX = re.compile(r"(?:旅游风景区|风景名胜区|风景区|景区)$")
+_NAMED_PARK = re.compile(r"(?!(?:国家|城市|市立|省级)(?:植物园|森林公园)$)[\u3400-\u9fff]{2,}(?:植物园|森林公园)")
 _COMPLEX = re.compile(r"园|宫|堡|博览区|古城|古镇|壁画|遗址|寺|庙|湖|景区|风景名胜区|博物馆|城堡|城墙")
 _SEPARATOR = re.compile(r"[-—·/]+")
 _VIEW = re.compile(r"から见た|の眺望|の眺め|远眺|眺望|俯瞰|观景点|全景观景|view of |blick auf |vue sur |вид с ")
 _PART = re.compile(r"第[一二三四五六七八九十0-9]+展[室厅]|[a-z]馆|[东西南北]门|主展馆|游船|园内步道|观景台|访.{0,4}古道")
+_MUSEUM_LABEL = re.compile(r"([^()]{2,})\((?:中国)?([^()]{2,}博物馆)\)")
+_PLANT_SECTION = re.compile(r"(?:松杉|苏铁|蔷薇|花卉|多肉植物|药用植物|沙生植物|水生植物|裸子植物|热带植物|棕榈|蕨类植物|[\u3400-\u9fff]{1,4}(?:目|科)植物)园")
 
 
 def _name(name, city):
     label = folded(name).replace("條","条").replace("離","离")
+    # A disambiguating city suffix is not a branch name. Preserve every
+    # other qualifier, especially directional branches and historic premises.
+    if city:
+        for suffix in ("("+city+")", "("+city+"市)"):
+            label = label.removesuffix(suffix).rstrip()
     if city and label.startswith(city) and len(label) >= len(city) + 2:
         label = label[len(city):].removeprefix("市").lstrip(" -·")
     bare = _SUFFIX.sub("", label)
@@ -106,6 +114,12 @@ def build(city, places):
         by_label[labels[p.id]].append(p)
     for p in points:
         label = labels[p.id]
+        museum = _MUSEUM_LABEL.fullmatch(label)
+        if museum:
+            joined = museum[1] + museum[2]
+            if any(distance(vars(p),vars(q)) <= .15 for q in by_label[joined]):
+                keys[p.id] = aliases.get(joined,joined)
+                continue
         bracket = re.fullmatch(r".+(?:博物馆|展览馆|纪念馆)\(([^()]{3,}(?:馆|园|府|宅|楼|宫|寺))\)", label)
         county = town.removesuffix("县") if town.endswith("县") else ""
         suffix = label.partition(county)[2] if county and county in label[:8] else ""
@@ -121,6 +135,13 @@ def build(city, places):
         key = keys[p.id]
         title = titles.get(key, (p.name,))[0]
         same = next((q for q in primaries[key] if distance(vars(p),vars(q)) <= .5), None)
+        # Providers may pin the entrance and the centre of a large park.
+        # Do not widen the general alias radius or erase branch qualifiers.
+        park_peer = None
+        if not same and town and p.source and _NAMED_PARK.fullmatch(folded(p.name)):
+            park_peer = next((q for q in primaries[key] if q.source and q.source != p.source
+                              and folded(p.name) == folded(q.name) and distance(vars(p),vars(q)) <= 3), None)
+            same = park_peer
         if same is None:
             primaries[key].append(p)
         records[p.id] = dict(root=same.id if same else p.id,
@@ -128,14 +149,29 @@ def build(city, places):
                              evidence="同城规范名一致且相距不超过500米" if same else "独立地图记录",
                              confidence="high" if same else "unlinked", source_id=p.id,
                              aliases=list(titles.get(key, ())), display_name=title, parent_missing=False)
+        if park_peer:
+            records[p.id].update(confidence="medium", evidence="不同来源的同名大型园区相距不超过3公里，只安排一站，出行前请核实入口")
+
+    # Museum records can retain two different addresses after a move.
+    # Share only a scheduling identity, never the coordinates of either pin.
+    province = folded(city.get("province") or "").removesuffix("省")
+    for key, peers in primaries.items():
+        if len(peers)<2 or not province or key not in {province+"省博物馆",province+"省博物院"}:
+            continue
+        primary = min(peers,key=lambda p:(not p.id.startswith("amap-"),len(p.name),p.id))
+        for point in peers:
+            if point.id != primary.id:
+                records[point.id].update(root=primary.id,role="alias",confidence="medium",
+                    evidence="同城同名省级馆址存在差异，只安排一站，出行前需核实馆址")
+        primaries[key] = [primary]
 
     parent_names = defaultdict(set)
     for rec in records.values():
         if rec["role"] == "alias" and labels[rec["source_id"]] != labels[rec["root"]]:
             parent_names[rec["root"]].add(labels[rec["source_id"]])
             rec["aliases"] = sorted(set(rec["aliases"]) | {by_id[rec["source_id"]].name,by_id[rec["root"]].name})
-            if labels[rec["source_id"]] not in aliases:
-                rec["evidence"] = "跨来源场馆别名或行政前缀一致，相距不超过150米"
+            if rec["confidence"]=="high" and labels[rec["source_id"]] not in aliases:
+                rec["evidence"] = "场馆别名或行政前缀一致，相距不超过150米"
     roots = {}
     for key in sorted(primaries, key=lambda k:(k not in titles,len(k),k)):
         for p in primaries[key]:
@@ -170,6 +206,23 @@ def build(city, places):
                            evidence="仅有子点或视角，未关联到附近主体",parent_missing=True)
             else:
                 roots[p.id] = key
+    # Only group botanical sections when there is a unique nearby parent
+    # and more than one distinct collection. A park name alone is insufficient.
+    gardens = [pid for pid in roots if folded(by_id[pid].name).endswith("植物园")
+               and not _PLANT_SECTION.fullmatch(labels[pid])]
+    sections = defaultdict(list)
+    for pid in roots:
+        if _PLANT_SECTION.fullmatch(labels[pid]):
+            parents = [g for g in gardens if distance(vars(by_id[pid]),vars(by_id[g])) <= 1.5]
+            if len(parents) == 1:
+                sections[parents[0]].append(pid)
+    for parent, children in sections.items():
+        # A distant specialised collection alone is insufficient evidence.
+        core = [pid for pid in children if distance(vars(by_id[pid]),vars(by_id[parent])) <= .5]
+        if len(core) >= 2:
+            for pid in children:
+                records[pid].update(root=parent, role="child", confidence="medium",
+                                    evidence="植物园500米内有多个专类园，1.5公里内专类园按同一园区安排，入口待核实")
     for rec in records.values():
         if rec["role"] == "alias":
             peer = records[rec["root"]]

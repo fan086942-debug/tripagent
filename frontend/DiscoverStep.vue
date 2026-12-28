@@ -35,7 +35,7 @@ const {choices, themeIcons, form, suggestions, choose, toggleTheme, region, comp
 </template>
 
 <style scoped>
-.combined { width:100%; text-align:left; padding:12px 14px; margin-bottom:14px; color:var(--teal); background:#e3eee7; border-radius:10px }
+.combined { width:100%; text-align:left; padding:12px 14px; margin-bottom:14px; color:var(--teal); background:var(--fog); border-radius:10px }
 .combined span { flex:1; overflow-wrap:anywhere }
-.combined:is(:hover,:focus-visible) { background:#d6e8df }
+.combined:is(:hover,:focus-visible) { background:var(--tint) }
 </style>

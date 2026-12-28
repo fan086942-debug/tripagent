@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 260">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#afd1d4"/><stop offset=".55" stop-color="#f9e6c9"/><stop offset="1" stop-color="#87b6bd"/>
+    </linearGradient>
+    <path id="pine" d="M0 0l-4 14 2-1-6 11 4-1-7 13 9-2v10h4V34l9 2-7-13 4 1-6-11 2 1z"/>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h500v260H0z"/>
+  <circle cx="343" cy="79" r="34" fill="#ffb477"/>
+  <path fill="#fff7e4" opacity=".8" d="M280 90q30-2 40-6t46 1l79 5zm-250 4 104-8 22 4 83 4z"/>
+  <path fill="#9eb5ac" d="M0 122l84-45 40 35 52-17 40 20 25-9 84 48 65-39 30 5 80-59v99H0z"/>
+  <path fill="#638c8b" d="M0 90l66 26 18-5 46 26 40-8 117 41H0zm500-1-50 29-26-4-62 36-74 26h212z"/>
+  <path fill="#365f67" d="M0 123q40 0 103 35l116 33H0zm500 12-82 25-25 15-60 10h167z"/>
+  <path stroke="#fff4d4" stroke-width="3" d="M300 183h31m-52 12h68m-50 10h20m-63 10h46m14 0h29m-66 11h32"/>
+  <path stroke="#254454" stroke-width="2" fill="none" d="M193 51q10 0 14 7 5-8 16-9m-53 16q6 0 9 5 4-6 11-6"/>
+  <g fill="#163f4b">
+    <path d="M0 169l121 41 42 4 101 46H0zm500 21-63 10-35 24-102 36h200z"/>
+    <use href="#pine" transform="translate(28 78) scale(2.7)"/><use href="#pine" transform="translate(55 122) scale(1.9)"/>
+    <use href="#pine" transform="translate(98 156) scale(1.4)"/><use href="#pine" transform="translate(123 182)"/>
+    <use href="#pine" transform="translate(469 98) scale(2.6)"/><use href="#pine" transform="translate(431 149) scale(1.6)"/>
+    <use href="#pine" transform="translate(411 182)"/><use href="#pine" transform="translate(389 201) scale(.7)"/>
+  </g>
+</svg>

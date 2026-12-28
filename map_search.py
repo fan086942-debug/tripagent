@@ -4,7 +4,7 @@ from math import cos, radians
 import time
 
 import amap_service
-from map_cache import hourly_cache
+from map_cache import WindowExpired, check_window, hourly_cache, provider_lock, record_event, report_failure, stage
 import re
 from threading import Lock
 from urllib.parse import urlencode
@@ -73,16 +73,13 @@ _outdoor_tags = ("leisure:park", "tourism:viewpoint", "natural:beach", "leisure:
                  "amenity:marketplace", "historic:archaeological_site")
 
 
-@hourly_cache(128)
+@hourly_cache(128, fallback=tuple)
 def _visitor_group(lat, lon, tags, radius):
     params = dict(lat=lat, lon=lon, radius=radius, limit=50, osm_tag=tags)
     url = "https://photon.komoot.io/reverse?" + urlencode(params, doseq=True)
-    try:
-        with _lock:
-            return tuple(row for row in _features(fetch_json(url, timeout=3)["features"])
-                         if row["tag"] in tags)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return ()
+    with _lock:
+        return tuple(row for row in _features(fetch_json(url, timeout=3)["features"])
+                     if row["tag"] in tags)
 
 
 def visitor_sites(lat, lon, extended=False):
@@ -99,22 +96,50 @@ _keyword_tags = frozenset(_core_tags + _outdoor_tags + (
     "natural:peak", "natural:volcano", "natural:glacier", "natural:water",
     "natural:beach", "water:lake", "waterway:waterfall", "leisure:nature_reserve",
 ))
-_last_keyword = _blocked_until = 0.
+_last_keyword = 0.
+_blocked_until = {}
+
+
+class _Busy(Exception):
+    pass
+
+
+class _Cooldown(Exception):
+    pass
 
 
 @hourly_cache(192)
-def _keyword_rows(lat, lon, term, radius_km, secondary=False):
-    """Called under the Photon lock. Only successful responses are memoized."""
+def _keyword_rows(lat, lon, term, radius_km, secondary=False, *, scope=(), optional=False):
+    """Join matching calls before contending for the serialized Photon provider."""
+    global _blocked_until
+    with provider_lock(_lock, timeout=0 if optional else 2.25) as acquired:
+        if not acquired:
+            raise _Busy()
+        now = time.monotonic()
+        if _blocked_until and now < _blocked_until.get((lat, lon), 0):
+            raise _Cooldown()
+        try:
+            return _fetch_keyword(lat, lon, term, radius_km, secondary)
+        except WindowExpired:
+            raise
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, HTTPException):
+            # Only the actual producer failure starts backoff, never a wait timeout.
+            now = time.monotonic()
+            _blocked_until = {k:t for k,t in (_blocked_until or {}).items() if t > now}
+            _blocked_until[(lat, lon)] = now + 15
+            raise
+
+
+def _fetch_keyword(lat, lon, term, radius_km, secondary):
     global _last_keyword
     dx = radius_km / (110 * max(.01, cos(radians(lat))))
     dy = radius_km / 110
     bbox = (max(-180, lon-dx), max(-90, lat-dy), min(180, lon+dx), min(90, lat+dy))
     params = dict(q=term, lat=lat, lon=lon, limit=25, bbox=",".join(f"{v:.6f}" for v in bbox))
     now = time.monotonic()
-    if now < _blocked_until:
-        raise TimeoutError("Photon cooldown")
     if now - _last_keyword < .35:
         time.sleep(.35 - (now - _last_keyword))
+    check_window()
     _last_keyword = time.monotonic()
     # At a second anchor, a category query also finds places with local
     # names that don't contain the search word. Keep one call per anchor.
@@ -129,6 +154,7 @@ def _keyword_rows(lat, lon, term, radius_km, secondary=False):
         url = "https://photon.komoot.io/reverse?" + urlencode(params, doseq=True)
     else:
         url = "https://photon.komoot.io/api/?" + urlencode(params)
+    stage("photon_sent")
     rows = fetch_json(url, timeout=3)["features"]
     allowed = tags or _keyword_tags
     return tuple(r for r in _features(rows) if r["tag"] in allowed)
@@ -137,62 +163,69 @@ def _keyword_rows(lat, lon, term, radius_km, secondary=False):
 def discover(city, center, keyword, radius_km, min_hits=1):
     """At most one mainland AMap call, then one Photon call if needed."""
     from scenic import distance
-    global _blocked_until
     term = " ".join(keyword.split())
     if not term or "|" in term or len(term)>80 or not 0 < radius_km <= 50:
         return ()
     secondary = tuple(center) != (city["latitude"],city["longitude"])
     if secondary and not within_area(city, *center):
+        stage("anchor_rejected")
         return ()
     hits = amap_service.discover(city, center, term, radius_km)
     if len(hits) >= min_hits:
         return hits
     # A sparse AMap result can still be useful. Keep it even on Photon
     # failure and return it promptly if the provider lock is busy.
-    if not _lock.acquire(timeout=0 if hits else 2.25):
-        return hits
+    scope = tuple(city.get(k) for k in ("country_code", "province", "name"))
+    stage("photon_requested")
     try:
-        rows = _keyword_rows(round(center[0],5), round(center[1],5), term, radius_km, secondary)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, HTTPException):
-        if time.monotonic() >= _blocked_until:
-            _blocked_until = time.monotonic() + 15
+        rows = _keyword_rows(round(center[0],5), round(center[1],5), term, radius_km, secondary,
+                             scope=scope, optional=bool(hits))
+    except WindowExpired:
+        raise
+    except _Busy:
+        stage("photon_keyword_busy")
+        record_event("keyword_busy")
+        report_failure("map_search.keyword_busy")
         return hits
-    finally:
-        _lock.release()
+    except (_Cooldown, OSError, ValueError, KeyError, TypeError, AttributeError, HTTPException) as exc:
+        error = "backoff" if isinstance(exc, _Cooldown) else (
+            "upstream_timeout" if isinstance(exc, TimeoutError) else "provider_error")
+        record_event(error)
+        stage("photon_" + error)
+        report_failure("map_search.keyword")
+        return hits
     origin = dict(latitude=center[0], longitude=center[1])
-    return tuple(hits) + tuple(dict(row) for row in rows
+    extra = tuple(dict(row) for row in rows
                  if distance(origin, row) <= radius_km and within_area(
                      city,row["latitude"],row["longitude"],country=row["country_code"],province=row["province"]))
+    stage("photon_returned", len(extra))
+    return tuple(hits) + extra
 
 
-@hourly_cache(64)
+@hourly_cache(64, fallback=tuple)
 def night_sites(lat,lon,country):
     term = "夜市" if country in ("CN","HK","TW","MO") else "night market"
     params = dict(q=term,lat=lat,lon=lon,limit=15,bbox=f"{lon-.18},{lat-.14},{lon+.18},{lat+.14}")
-    try:
-        with _lock:
-            rows = fetch_json("https://photon.komoot.io/api/?"+urlencode(params),timeout=3)["features"]
-        return tuple(r for r in _features(rows) if re.search("(夜市|night market)$",r["name"],re.I)
-                     and r["tag"] in ("amenity:marketplace","tourism:attraction","amenity:food_court"))
-    except (OSError,ValueError,TypeError,KeyError,AttributeError):
-        return ()
+    with _lock:
+        rows = fetch_json("https://photon.komoot.io/api/?"+urlencode(params),timeout=3)["features"]
+    return tuple(r for r in _features(rows) if re.search("(夜市|night market)$",r["name"],re.I)
+                 and r["tag"] in ("amenity:marketplace","tourism:attraction","amenity:food_court"))
 
 
-@hourly_cache(maxsize=64)
+@hourly_cache(128, fallback=tuple)
+def _regional_group(lat, lon, tags):
+    params = dict(lat=lat, lon=lon, radius=50, limit=50, osm_tag=tags)
+    data = fetch_json("https://photon.komoot.io/reverse?" + urlencode(params, doseq=True), timeout=5)
+    return tuple(_features(data["features"]))
+
+
 def _regional(lat, lon):
-    # Photon caps reverse results; separate peaks from viewpoints so urban
-    # viewpoints don't crowd out more distant mountain ranges.
-    results = []
-    for tags in (["water", "tourism:viewpoint"], ["natural"]):
-        params = dict(lat=lat, lon=lon, radius=50, limit=50, osm_tag=tags)
-        try:
-            data = fetch_json("https://photon.komoot.io/reverse?" + urlencode(params, doseq=True), timeout=5)
-            results.extend(_features(data["features"]))
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            if results:
-                break
-            raise
-    return tuple(results)
+    # Keep partial results, but retry only the group that was unavailable.
+    return (_regional_group(lat, lon, ("water", "tourism:viewpoint"))
+            + _regional_group(lat, lon, ("natural",)))
+
+
+_regional.cache_clear = _regional_group.cache_clear
 
 
 def regional_search(latitude, longitude, province="") -> list[dict]:
@@ -240,19 +273,24 @@ def _wiki(term):
     return []
 
 
-@hourly_cache(maxsize=128)
+@hourly_cache(128, fallback=lambda: None)
+def _text_lookup(source, term):
+    return tuple((_photon if source == "photon" else _wiki)(term))
+
+
 def _search(term):
-    failures = 0
-    for provider in (_photon, _wiki):
-        try:
-            results = provider(term)
-            if results:
-                return tuple(results)
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            failures += 1
-    if failures:
+    primary = _text_lookup("photon", term)
+    if primary:
+        return primary
+    secondary = _text_lookup("wiki", term)
+    if secondary:
+        return secondary
+    if primary is None or secondary is None:
         raise ValueError("地图服务暂时不可用，请稍后重试。")
     return ()
+
+
+_search.cache_clear = _text_lookup.cache_clear
 
 
 def search_places(query: str) -> list[dict]:

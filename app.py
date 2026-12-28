@@ -22,6 +22,7 @@ from matching import matches, similar, LANDMARKS
 from intelligence import travel_today
 from revision_intent import Clarification, validate_request
 from planner import schedule
+import search_queue
 from schemas import Prompt, Revision, TripInput
 
 logger = logging.getLogger("tripagent.jobs")
@@ -116,7 +117,11 @@ def location_matches(q: str, landmark: bool=False):
         return []
     if landmark:
         return similar(q.strip(), {row["name"] for row in LANDMARKS})
-    return matches(q)
+    try:
+        with amap_budget.preview(q.strip()):
+            return matches(q)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @app.post("/api/trips", status_code=201)
@@ -189,6 +194,11 @@ class Cancelled(Exception):
 
 
 def run_job(jid, tid, settings, base, revision):
+    with search_queue.job_window(jid):
+        _run_job(jid, tid, settings, base, revision)
+
+
+def _run_job(jid, tid, settings, base, revision):
     stage = "准备规划"
 
     def progress(message):
@@ -208,7 +218,7 @@ def run_job(jid, tid, settings, base, revision):
             if db.execute("UPDATE jobs SET status='done',message='草稿已生成' WHERE id=? AND status='running'", (jid,)).rowcount:
                 db.execute("INSERT INTO versions VALUES(?,?,?,?)",
                            (jid, tid, revision.base_version if revision else None, json.dumps(plan, ensure_ascii=False)))
-    except Cancelled:
+    except (Cancelled, search_queue.CancelledError):
         return
     except Exception as exc:
         if type(exc) is ValueError or isinstance(exc, Clarification):
@@ -281,7 +291,8 @@ def job_state(request: Request, jid: str):
 def cancel(request: Request, jid: str):
     with connection(write=True) as db:
         owned_job(db,jid,request.state.owner)
-        db.execute("UPDATE jobs SET status='cancelled',message='已取消' WHERE id=? AND status='running'", (jid,))
+        if db.execute("UPDATE jobs SET status='cancelled',message='已取消' WHERE id=? AND status='running'", (jid,)).rowcount:
+            search_queue.cancel_job(jid)
         return owned_job(db,jid,request.state.owner)
 
 
@@ -308,6 +319,15 @@ def preview_location(q: str = Query(min_length=2, max_length=100)):
         raise HTTPException(503, "暂时无法定位目的地") from exc
 
 
+@app.get("/api/place-photos")
+def first_stop_photos(name: str = Query(min_length=1, max_length=160), id: str = Query(max_length=160),
+                      lat: float = Query(ge=-90, le=90), lon: float = Query(ge=-180, le=180),
+                      country: str = Query("", max_length=2)):
+    from place_photos import place_photos
+    photos = place_photos(name.strip(), id, lat, lon, country)
+    return JSONResponse(photos, headers={"Cache-Control": "private, max-age=3600" if photos else "no-store"})
+
+
 @app.get("/api/covers")
 def destination_covers(lat: float = Query(ge=-90, le=90), lon: float = Query(ge=-180, le=180),
                        month: int = Query(ge=1, le=12), country: str = Query("", max_length=2)):
@@ -316,4 +336,3 @@ def destination_covers(lat: float = Query(ge=-90, le=90), lon: float = Query(ge=
 
 
 app.mount("/", StaticFiles(directory=ROOT / "frontend/dist", html=True, check_dir=False))
-

@@ -31,7 +31,7 @@ def _km(a, b):
     return 12742 * asin(sqrt(min(1,h)))
 
 
-@hourly_cache(96)
+@hourly_cache(96, fallback=tuple)
 def _search(lat, lon):
     params = dict(lat=lat, lon=lon, radius=12, limit=50,
                   osm_tag=["tourism:"+key for key in KINDS])

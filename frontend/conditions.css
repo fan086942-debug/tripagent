@@ -1,0 +1,258 @@
+.conditions {
+  --ink:#092d55;
+  --accent:#d85b23;
+  --rust:#a33e14;
+  --line:#e8ddce;
+  --muted:#5f6c7a;
+  --surface:#fffcf6;
+  --soft:#f5efe5;
+  --gap:clamp(12px,1vw,18px);
+  --pad:clamp(18px,1.45vw,26px);
+  --control:clamp(44px,3.25vw,52px);
+  color:var(--ink);
+  display:grid;
+  grid-template-columns:minmax(0,2.08fr) minmax(326px,1fr);
+  gap:var(--gap) clamp(16px,1.6vw,28px);
+  align-items:start;
+  font-size:clamp(15px,1.06vw,18px);
+}
+.conditions>.notice { grid-column:1/-1; margin:0 }
+.condition-column { display:grid; grid-template-columns:minmax(0,1fr); gap:var(--gap) }
+.condition-card {
+  min-width:0;
+  background:var(--surface);
+  padding:var(--pad);
+  border:1px solid var(--line);
+  border-radius:18px;
+  box-shadow:0 5px 18px #78451a0c,0 1px 4px #603c2306;
+}
+.conditions :is(h2,.pref-heading,.condition-basics label) {
+  display:flex; align-items:center; gap:9px; margin:0;
+  font-family:inherit; font-weight:700; font-size:clamp(17px,1.28vw,21px); line-height:1.4;
+}
+.conditions em { color:var(--accent); font:600 16px/1 system-ui; margin-left:-5px }
+.conditions i {
+  display:grid; place-items:center; flex:none; width:32px; height:32px;
+  background:#ffebda; border-radius:50%; color:var(--accent);
+}
+.conditions i svg { width:19px; height:19px; stroke-width:2 }
+.conditions :is(.condition-counters,.pref-heading) i { background:#e8eef6; color:var(--ink) }
+.conditions :is(button,input,select) { min-width:0 }
+.conditions :is(input,select) { background:#fff; border-color:#dcd8d2 }
+.conditions button { gap:6px }
+.conditions button:focus-visible,.condition-preferences summary:focus-visible { outline-color:var(--ink) }
+.conditions :is(.city-search,.counter-value,.budget-input,.total-days,.condition-date input) {
+  display:flex; align-items:center; min-height:var(--control); gap:8px; padding:0 14px;
+  border:1px solid #dcd8d2; border-radius:10px; background:white; margin:8px 0 0;
+  transition:border-color .18s,box-shadow .18s;
+}
+.conditions :is(.city-search,.counter-value,.budget-input,.condition-date input):focus-within {
+  border-color:var(--accent); box-shadow:0 0 0 3px #d85b231c; outline:0;
+}
+.conditions :is(.city-search,.counter-value,.budget-input) input {
+  width:0; flex:1; outline:0; border:0; background:none; padding:0; margin:0;
+  height:calc(var(--control) - 2px); font-weight:600; font-size:clamp(16px,1.2vw,20px);
+}
+.conditions input::placeholder { color:#6a7481; font-size:1rem; font-weight:400 }
+.condition-basics { display:grid; grid-template-columns:minmax(0,1.28fr) minmax(0,1fr); gap:12px var(--pad) }
+.route-basics { grid-template-columns:minmax(0,1fr) }
+.conditions .city-search { padding-right:0 }
+.city-search button {
+  flex:none; color:var(--ink); border-left:1px solid var(--line);
+  min-height:32px; padding:4px 14px; font-weight:600;
+}
+.city-search button:hover { color:var(--rust) }
+.city-status {
+  display:flex; align-items:center; gap:2px 14px; flex-wrap:wrap;
+  margin-top:5px; overflow-wrap:anywhere; color:var(--muted); font-size:.84rem;
+}
+.city-status:empty { display:none }
+.city-status a { display:inline-flex; align-items:center; gap:6px; color:inherit; text-underline-offset:3px }
+.city-status a svg { width:13px; height:13px }
+.condition-date span,.conditions .city-warning,.preference-body [role=alert] { color:var(--rust); font-size:.88rem }
+.conditions .condition-date input { width:100%; min-width:0; font-size:1.03rem; font-weight:600 }
+.condition-counters { grid-column:1/-1; display:grid; gap:var(--pad); grid-template-columns:1fr 1fr 1.25fr }
+.condition-counters>section,.condition-basics>section { min-width:0 }
+.conditions input[type=number] { appearance:textfield; -moz-appearance:textfield }
+.conditions input[type=number]::-webkit-inner-spin-button,.conditions input[type=number]::-webkit-outer-spin-button { appearance:none }
+.conditions .budget-input { color:var(--rust); font-size:1.15rem; font-weight:600 }
+.conditions .total-days { background:var(--soft); font-weight:600 }
+.conditions .multi-route { background:none; padding:0; margin:0; border:0; --teal:var(--ink) }
+.conditions .condition-link { color:var(--rust); padding:0 4px }
+.condition-row,.condition-footer,.pref-preview,.pace-options {
+  display:flex; align-items:center; gap:10px; flex-wrap:wrap;
+}
+.condition-row,.condition-footer { justify-content:space-between }
+.theme-buttons,.landscape-buttons {
+  display:grid; gap:clamp(8px,.8vw,14px); grid-template-columns:repeat(4,minmax(0,1fr)); margin-top:12px;
+}
+.landscape-buttons { grid-template-columns:repeat(6,minmax(0,1fr)); margin-top:9px }
+.condition-interests .condition-row>span,.condition-interests h3 span { color:var(--muted); font-size:.86rem; font-weight:400 }
+.condition-interests h3 { margin:15px 0 0; display:flex; align-items:center; gap:10px; font-size:.98rem }
+.conditions button[aria-pressed],.pace-options button {
+  position:relative; background:#fffefa; border:1px solid #dfd9d0; border-radius:10px; padding:7px 4px;
+  min-height:41px; font-weight:550; transition:background .18s,border-color .18s,color .18s,box-shadow .18s;
+}
+.conditions button[aria-pressed=false]:hover,.conditions .pace-options button:not([aria-pressed]):hover {
+  color:var(--rust); border-color:var(--accent); background:#fff3e8;
+}
+.conditions button[aria-pressed=true] { background:var(--ink); color:white; border-color:var(--ink) }
+.conditions .theme-buttons button { min-height:var(--control) }
+.conditions .theme-buttons button[aria-pressed=true] {
+  background:linear-gradient(110deg,#d85b23,#c94a17); border-color:#cf521c;
+  box-shadow:0 3px 9px #d85b2324;
+}
+.conditions .theme-buttons button[aria-pressed=true]::after {
+  content:""; position:absolute; top:-5px; right:-4px; width:16px; height:16px;
+  background:#fff9f1; border-radius:50%; border:1px solid var(--accent);
+}
+.conditions .theme-buttons button[aria-pressed=true]::before {
+  content:""; position:absolute; top:0; right:1px; width:7px; height:4px;
+  border:solid var(--rust); border-width:0 0 2px 2px; transform:rotate(-45deg); z-index:1;
+}
+.conditions .landscape-buttons button { font-size:.93em; min-height:39px }
+.condition-preferences summary { cursor:pointer; list-style:none }
+.condition-preferences summary::-webkit-details-marker { display:none }
+.pref-heading>svg {
+  margin-left:auto; width:31px; height:31px; padding:6px; background:var(--ink); color:white; border-radius:50%;
+}
+.pref-heading span,.pref-preview span {
+  display:inline-flex; align-items:center; gap:6px; font-size:.88rem; font-weight:400;
+}
+.pref-heading span { background:var(--soft); padding:4px 8px; border-radius:8px }
+.pref-preview { margin:10px 0 0 41px; gap:8px 22px; color:var(--muted) }
+.pref-preview svg { color:var(--rust); width:16px; height:16px }
+.preference-body { border-top:1px solid var(--line); margin-top:12px; padding-top:12px }
+.condition-preferences[open]>summary .pref-preview { display:none }
+.condition-preferences summary>svg,.pref-heading>svg { transition:transform .2s }
+.condition-preferences[open] .pref-heading>svg,.preference-body details[open] summary>svg { transform:rotate(180deg) }
+.preference-body details { margin-top:12px; border-top:1px solid var(--line); padding-top:12px }
+.preference-body summary { display:flex; gap:8px; align-items:center; font-weight:600; min-height:40px }
+.preference-body summary small { margin-left:auto; text-align:right; font-weight:400 }
+.preference-body label { display:grid; gap:5px; margin:8px 0; min-width:0 }
+.preference-body .fields { margin:0; align-items:end }
+.preference-body select,.preference-body input { width:100% }
+.pace-options { margin:10px 0 16px }
+.pace-options button { flex:1; padding-inline:10px; overflow-wrap:anywhere }
+.condition-submit { position:relative; display:grid; gap:8px; align-items:center; justify-items:center }
+.condition-submit .primary {
+  width:min(100%,440px); min-height:clamp(54px,3.9vw,66px); padding-inline:22px;
+  border-radius:40px; gap:14px; font-size:clamp(19px,1.42vw,24px); font-weight:700;
+  background:linear-gradient(110deg,#d84e17,#e76b1d); box-shadow:0 5px 14px #cb53182e;
+}
+.condition-submit .primary:hover:not(:disabled) { background:#c84d1a }
+.condition-submit .primary svg { width:22px; height:22px }
+.condition-footer { width:100%; font-size:.85rem; color:var(--muted) }
+.condition-footer button { color:var(--ink); min-height:36px; padding:4px 0 }
+
+.conditions .condition-recap { grid-row:span 2; overflow:hidden; padding:0; overflow-wrap:anywhere }
+.condition-postcard {
+  isolation:isolate; position:relative; display:flex; flex-direction:column; justify-content:space-between; align-items:start;
+  padding:var(--pad); min-height:clamp(238px,21vw,370px); gap:28px;
+  background:#2a505f url('/route-landscape.svg') center/cover no-repeat;
+}
+.condition-postcard img,.condition-postcard::after {
+  position:absolute; width:100%; height:100%; inset:0; object-fit:cover; z-index:-2;
+}
+.condition-postcard::after {
+  content:""; z-index:-1; background:linear-gradient(0deg,#031d39e8,transparent 55%);
+}
+.condition-postcard a {
+  display:inline-flex; align-items:center; gap:6px; color:var(--ink); background:#fffdf5f2;
+  font-weight:600; border-radius:30px; padding:7px 12px; text-decoration:none; font-size:.88rem;
+}
+.condition-postcard a:hover { background:white; text-decoration:underline }
+.condition-postcard a svg:first-child { color:var(--accent) }
+.condition-postcard a svg:last-child { width:13px; height:13px }
+.condition-postcard strong {
+  margin-top:auto; color:white; font:700 clamp(32px,2.8vw,48px)/1.25 var(--serif);
+  max-width:100%; text-shadow:0 1px 7px #07152580;
+}
+.condition-postcard strong.compact { font-size:clamp(20px,1.6vw,28px); line-height:1.45 }
+.recap-body { padding:var(--pad) }
+.conditions .recap-body h2 { display:block }
+.recap-body h2::after { content:""; display:block; width:38px; height:3px; background:var(--accent); margin-top:8px; border-radius:3px }
+.recap-body dl { margin:6px 0 14px }
+.recap-body dl div,.recap-body dt,.recap-tip,.condition-cost-info header { display:flex; align-items:center; gap:9px }
+.recap-body dl div { justify-content:space-between; min-height:clamp(44px,3.2vw,56px); padding:5px 0 }
+.recap-body dl div+div { border-top:1px dashed var(--line) }
+.recap-body dt svg { color:var(--accent) }
+.recap-body dd { margin:0; text-align:right; font-size:.92em; font-weight:500; color:var(--muted) }
+.recap-body dl div:is(:first-child,:last-child) dd { color:var(--rust); font-weight:650 }
+.recap-body dl div:last-child dd { font-size:1.18em }
+.recap-body .budget-help,.condition-cost-info button { width:32px; min-height:32px; padding:4px; border-radius:50% }
+.recap-body .budget-help { margin-left:-6px }
+.recap-body .budget-help svg { color:var(--muted); width:17px; height:17px }
+.recap-body .budget-help:hover,.recap-body .budget-help[data-state=open],.condition-cost-info button:hover { background:#f4e9da }
+.recap-tip { padding:12px 14px; font-size:.9em; background:#edf1f6; color:var(--ink); border-radius:10px; align-items:start }
+.recap-tip svg { margin-top:2px }
+.condition-cost-info {
+  width:min(314px,calc(100vw - 24px)); border-radius:14px; padding:12px 16px 16px; background:#fffcf6;
+  z-index:100; color:#092d55; box-shadow:0 9px 28px #08274929; border:1px solid #e8ddce;
+}
+.condition-cost-info header { font-weight:700; justify-content:space-between }
+.condition-cost-info p { margin:6px 0 0; font-size:.9rem; color:#41546b }
+
+@media(min-width:1160px) {
+  .route-basics { grid-template-columns:minmax(205px,1fr) minmax(0,2.35fr) }
+  .route-basics .condition-counters { grid-column:2 }
+}
+@media(min-width:941px) and (min-height:750px) {
+  .conditions .condition-recap { position:sticky; top:16px }
+}
+@media(min-width:941px) and (max-height:820px) {
+  .conditions { --gap:11px; --pad:14px; --control:43px }
+  .conditions i { width:28px; height:28px }
+  .condition-postcard { min-height:clamp(200px,30vh,250px) }
+  .recap-body dl div { min-height:40px }
+  .condition-interests h3 { margin-top:10px }
+  .condition-basics { row-gap:8px }
+  .conditions .condition-submit .primary { min-height:50px }
+}
+@media(min-width:941px) and (max-width:1140px) {
+  .conditions { --pad:14px; font-size:14px }
+  .condition-interests button { gap:4px }
+  .conditions .landscape-buttons button { font-size:14px }
+  .city-search button { padding-inline:8px }
+}
+@media(max-width:940px) {
+  .conditions { grid-template-columns:minmax(0,1fr) }
+  .condition-card { border-radius:14px }
+  .conditions .condition-recap { grid-row:auto; display:grid; grid-template-columns:minmax(0,1fr) minmax(310px,1.1fr) }
+  .recap-body dl div { min-height:38px }
+}
+@media(max-width:670px) {
+  .conditions { --gap:10px; --pad:14px; font-size:.93rem }
+  .conditions i { width:28px; height:28px }
+  .conditions i svg { width:17px; height:17px }
+  .conditions :is(h2,.pref-heading,.condition-basics label) { font-size:16px; gap:7px }
+  .condition-basics { grid-template-columns:minmax(0,1fr) }
+  .condition-counters { grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px }
+  .condition-budget { grid-column:1/-1 }
+  .conditions .condition-date input { display:block; height:var(--control) }
+  .theme-buttons,.landscape-buttons { gap:8px }
+  .theme-buttons { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .landscape-buttons { grid-template-columns:repeat(3,minmax(0,1fr)) }
+  .pref-preview { margin-left:0; gap:5px 12px }
+  .pref-preview span,.pref-heading span { font-size:.8rem }
+  .conditions .multi-route .fields,.preference-body .fields { grid-template-columns:minmax(0,1fr) }
+  .conditions .condition-recap { display:block }
+  .condition-postcard { min-height:clamp(132px,42vw,178px) }
+  .condition-postcard a { font-size:.8rem; padding:5px 9px }
+  .condition-postcard strong { font-size:28px }
+  .recap-body dl { margin-bottom:7px }
+  .recap-body dl div { min-height:36px }
+  .recap-tip { padding:10px }
+  .condition-footer { font-size:.8rem }
+}
+@media(max-width:365px) {
+  .conditions { --pad:11px; --gap:8px }
+  .conditions .city-search { padding-left:9px; gap:5px }
+  .city-search input::placeholder { font-size:.81rem }
+  .city-search button { padding-inline:8px }
+  .conditions .pref-heading { gap:6px }
+  .preference-body summary { flex-wrap:wrap; gap:4px }
+  .preference-body summary small { max-width:41% }
+  .conditions .condition-interests button { font-size:.875rem }
+  .condition-footer { gap:3px }
+}

@@ -1,84 +1,79 @@
 <script setup lang="ts">
-import {MapPin} from 'lucide-vue-next'
-import {Compass, ArrowLeft, X, History, Plus, ChevronRight, ExternalLink} from 'lucide-vue-next'
-import {mapLink} from './maps'
-import {computed} from 'vue'
-import JourneySky from './JourneySky.vue'
+import {ArrowLeft, X, History, Plus, ChevronRight, ExternalLink, Check, LogOut, Search, LoaderCircle} from 'lucide-vue-next'
+import {computed,ref,watch} from 'vue'
 import MatchesStep from './MatchesStep.vue'
+import TripMark from './TripMark.vue'
+import JourneyWait from './JourneyWait.vue'
+import FirstPhoto from './FirstPhoto.vue'
+import './journey-header.css'
 import {provideJourney} from './useJourney'
 const props=defineProps<{username:string}>()
 defineEmits<{logout:[]}>()
-const {multi,routeTitle,leaveRoute,form, step, matches, confirmRegion, screen, returning, back, explore, history, panel, detail, drawer, working, jobId, retry, preview, locating, previewName, cover, coverLoading, stages, stage, progress, phase, clock, price, retryJob, cancel, deleting, deleteError, removeTrip, openHistory, restore, reset, error, region, message}=provideJourney(props.username)
-
-const milestone=computed(()=>{
-  const text=progress.value
-  if(/安排|组合|预算|住宿/.test(text)) return 3
-  if(/车程|交通|路程|换乘/.test(text)) return 2
-  if(/景点|筛选|周边|时段/.test(text)) return 1
-  return /定位|准备|需求|目的地/.test(text)?0:-1
+const {trip,form,step,matches,screen,back,history,panel,detail,drawer,working,jobId,retry,
+  progress,phase,clock,price,retryJob,cancel,deleting,deleteError,removeTrip,openHistory,
+  restore,reset,error,message}=provideJourney(props.username)
+const landing=computed(()=>screen.value==='start')
+const planning=computed(()=>screen.value==='confirm')
+const generating=computed(()=>working.value && (phase.value>=0 || !!jobId.value))
+const historySearch=ref('')
+const journeys=computed(()=>history.value.filter(({settings:s})=>
+  [s.destination,s.start,...(s.stops||[]).map(stop=>stop.city)].some(t=>t?.toLowerCase().includes(historySearch.value.trim().toLowerCase()))))
+const elapsed=ref(0)
+watch(generating,(active,_,cleanup)=>{
+  elapsed.value=0
+  if(!active) return
+  const start=Date.now()
+  const timer=window.setInterval(()=>{elapsed.value=Math.floor((Date.now()-start)/1000)},1000)
+  cleanup(()=>window.clearInterval(timer))
 })
 </script>
 <template>
-<div class="journey" :class="{landing:step==='start'&&!matches.length,route:step==='result', planning:step!=='result' && (step!=='start'||matches.length)}">
-  <nav>
-    <button class="brand" @click="reset" :disabled="working"><Compass/>TripAgent</button>
-    <button :disabled="working" @click="openHistory"><History/>我的旅行</button>
-    <button v-if="step==='result'" :disabled="working" @click="reset"><Plus/>新行程</button>
-    <button v-if="username" @click="$emit('logout')" :disabled="working">退出</button>
-  </nav>
-  <main class="workspace" :data-screen="screen" :class="{returning}">
-    <div class="wayfinding" v-if="step!=='start'||matches.length">
-      <button class="back" @click="back" :disabled="working"><ArrowLeft/>{{step==='result'?'修改出行条件':'上一步'}}</button>
-      <ol v-if="stage>=0 && stage<stages.length && !matches.length" aria-label="规划进度">
-        <li v-for="(label,i) in stages" :key="label" :aria-current="i===stage?'step':undefined" :class="{passed:i<stage}">{{label}}</li>
-      </ol>
-    </div>
+<div class="journey" :class="{landing,route:screen==='result',planning}">
+  <main class="workspace" :data-screen="screen">
+    <header class="tools" :inert="generating">
+      <TripMark/>
+      <button v-if="!landing" class="back" @click="back" :disabled="working"><ArrowLeft/>{{step==='result'?(trip?.id.startsWith('sample-')?'返回首页':'修改出行条件'):'上一步'}}</button>
 
-    <div v-if="working" class="status" role="status" aria-live="polite">
-      <ol v-if="phase>=0 && !error" class="phases" :class="{searching:milestone<0}">
-        <li v-for="(label,n) in ['理解需求','筛选地点','估算交通','安排行程']" :key="label"
-          :class="{reached:n<=milestone}" :aria-current="n===milestone?'step':undefined">{{label}}</li>
+
+      <button v-if="step==='result'" :disabled="working" @click="reset"><Plus/>新行程</button>
+      <button class="my-trips" :disabled="working" @click="openHistory"><History/>我的旅行</button>
+      <span v-if="username" class="traveller">{{username}}</span>
+      <button v-if="username" :disabled="working" @click="$emit('logout')" aria-label="退出登录" title="退出登录"><LogOut/></button>
+    </header>
+    <div v-if="planning" class="planning-title">
+      <h1 tabindex="-1">定制你的旅程</h1>
+      <ol class="steps" aria-label="规划进度">
+        <li><i><Check/></i>旅行想法</li><li aria-current="step"><i>2</i>出行条件</li><li><i>3</i>每日行程</li>
       </ol>
-      <span>{{progress||'正在处理'}}</span><button v-if="jobId" @click="cancel">取消</button>
     </div>
-    <div v-if="error||message" class="notice" :class="{bad:error}" role="alert">{{error||message}}
+    <JourneyWait v-if="generating" :destination="form.stops.length ? form.stops.map(s=>s.city).join(' → ') : form.destination"
+      :days="form.days" :people="form.travelers" :phase="phase" :progress="progress" :elapsed="elapsed"
+      :error="error" :can-cancel="!!jobId" :revising="step==='result'" @cancel="cancel"/>
+    <div v-else-if="working" class="pending" role="status"><div class="progress-card">
+      <LoaderCircle class="spinner"/><strong>{{progress||'正在处理…'}}</strong>
+    </div></div>
+    <div v-else-if="error||message" class="notice feedback" :class="{bad:error}" role="alert">
+      {{error||message}}
       <button v-if="retry" @click="retryJob">重试</button>
+      <button aria-label="关闭消息" @click="error=message=''"><X/></button>
     </div>
     <fieldset :disabled="working" v-if="step!=='result'" :key="screen" class="scene">
-      <header v-if="stage>=0 && !matches.length" class="vista" :class="{compact:stage>0}">
-        <img v-if="cover" :key="cover.src" :src="cover.src" alt="" referrerpolicy="no-referrer" :style="{objectPosition:cover.position || 'center'}">
-        <div class="location">
-          <a v-if="preview" :href="mapLink(preview)" target="_blank" rel="noopener" aria-label="在地图上核对目的地"><MapPin/>{{preview.region || preview.name}}<ExternalLink/></a>
-          <span v-else><MapPin/>{{locating?'正在定位…':confirmRegion?'待选城市':'目的地'}}</span>
-          <strong>{{routeTitle || '待确定'}}</strong>
-        </div>
-        <button type="button" v-if="multi" class="switch-city" @click="leaveRoute">重新输入</button>
-        <button type="button" v-else-if="stage>0" class="switch-city"  @click="explore(region)">更换目的地</button>
-      </header>
-      <div class="caption" v-if="stage>=0 && !matches.length">
-        <a v-if="cover" :href="cover.source" target="_blank" rel="noopener" :title="cover.title">
-          <span v-if="cover.distance_km">周边 · 距目的地约 {{cover.distance_km}} 公里 · </span>
-          {{cover.taken ? cover.taken+' 月实拍' : '实景'}} · {{cover.author ? cover.author+' · '+cover.license : cover.title}} <ExternalLink/>
-        </a>
-        <span v-else-if="coverLoading">正在寻找当地风景…</span>
-        <span v-else-if="preview">暂未找到合适的实景照，可点地区查看地图</span>
-        <span v-else-if="previewName && !locating">暂未定位，请核对地名或补充所在地区</span>
-      </div>
       <MatchesStep v-if="matches.length"/>
       <RouterView v-else/>
     </fieldset>
     <RouterView v-else/>
   </main>
-  <JourneySky :scene="screen"/>
 </div>
-<dialog ref="panel" @click.self="panel?.close()">
+<dialog ref="panel" @close="historySearch=''" @click.self="panel?.close()">
   <section>
     <div class="headline"><h2>{{drawer}}</h2><button aria-label="关闭" @click="panel?.close()"><X/></button></div>
     <template v-if="drawer==='我的旅行'">
       <p v-if="!history.length">生成第一份行程后，可以在这里找回草稿和保存的版本。</p>
-      <div class="trip-row" v-for="row in history" :key="row.id">
+      <label v-if="history.length>3" class="history-search"><Search/><input v-model="historySearch" placeholder="搜索目的地或日期" type="search" aria-label="搜索旅行"></label>
+      <p v-if="history.length && !journeys.length">没有匹配的行程，换个城市或日期试试。</p>
+      <div class="trip-row" v-for="row in journeys" :key="row.id">
         <template v-if="deleting!==row.id">
-          <button class="history" :disabled="working" @click="restore(row.id)"><span>{{row.settings.stops?.map(s=>s.city).join(' → ') || row.settings.destination}} · {{row.settings.days}} 天<small>{{row.settings.start}} · {{row.active?'已保存':'草稿'}}</small></span><ChevronRight/></button>
+          <button class="history" :disabled="working" @click="restore(row.id)"><span class="history-date"><b>{{row.settings.start?.slice(8)}}</b>{{row.settings.start?.slice(5,7)}} 月</span><span>{{row.settings.stops?.map(s=>s.city).join(' → ') || row.settings.destination}} · {{row.settings.days}} 天<small>{{row.settings.start}} · {{row.settings.travelers}} 人 · {{row.active?'已保存':'草稿'}}</small></span><ChevronRight/></button>
           <button class="danger" :disabled="working" @click="deleting=row.id;deleteError=''">删除</button>
         </template>
         <div v-else class="removal">
@@ -90,6 +85,8 @@ const milestone=computed(()=>{
       </div>
     </template>
     <template v-if="drawer==='活动详情' && detail">
+      <FirstPhoto v-if="trip?.id.startsWith('sample-')" :key="detail.place.id"
+        :place="detail.place" demo :label="detail.place.name" class="case-detail-photo"/>
       <h3>{{detail.place.name}}</h3>
       <p>{{clock(detail.start)}} – {{clock(detail.end)}} · {{detail.reason}}</p>
       <p v-if="detail.interest">{{detail.interest}}。仅用于参考线上关注度，现场客流未知。</p>

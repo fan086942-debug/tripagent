@@ -3,7 +3,7 @@ from dataclasses import replace
 from functools import lru_cache
 import re
 import json
-from site_rules import folded, VENUE, anchor, non_visit
+from site_rules import folded, VENUE, anchor, non_visit, support_only
 import discovery
 import landmarks
 from pathlib import Path
@@ -51,7 +51,7 @@ _site_types = {
 def _visitor_type(row, requested=False):
     name = folded(row["name"])
     kind = row.get("tag", "").partition(":")[2] or row.get("tourism")
-    if non_visit(name):
+    if non_visit(name) or (not requested and support_only(name)):
         return None
     if VENUE.search(name):
         return _site_types["museum"] if kind != "gallery" else _site_types["gallery"]
@@ -113,6 +113,10 @@ def local_pool(city, places, trip, *, extended=False):
     additions = [p for p in combined if p.id not in old]
     meta["added"] = len(additions)
     meta["added_ids"] = [p.id for p in additions]
+    channels = meta["added_channels"] = {}
+    for p in additions:
+        channel = p.retrieval_channel or "other"
+        channels[channel] = channels.get(channel,0) + 1
     return combined
 
 
@@ -145,6 +149,7 @@ def _drop(trace, key, reason, kept=None):
 
 
 def _mapped(city, rows, trip=None, trace=None, aliases=None):
+    from map_details import map_fields
     for row in rows:
         if trace is not None:
             trace["input"] = trace.get("input",0) + 1
@@ -172,7 +177,7 @@ def _mapped(city, rows, trip=None, trace=None, aliases=None):
             trace["kept"] = trace.get("kept",0) + 1
         label, theme, indoor = site_type
         yield Place(row["id"], name,label,theme,indoor,row["latitude"],row["longitude"],
-                           75,None,(),None,row["source"],row["source_url"],None)
+                           75,None,(),None,row["source"],row["source_url"],None,**map_fields(row))
 
 
 _ALIASES = {folded(alias):folded(site["name"]) for sites in SITES.values()
@@ -196,7 +201,8 @@ _VIEW = re.compile(r"から[見见]た|の眺望|の眺め|远眺|眺望|俯瞰|
 
 @lru_cache(maxsize=4096)
 def _stem(label, locality):
-    name = re.sub(r"[(].*?[)]|\s","",canonical(label))
+    # A branch or former address is identity evidence even for adjacent pins.
+    name = re.sub(r"\((?![^()]*(?:馆|旧址|新址|园区|校区)\))[^()]*\)|\s","",canonical(label))
     name = name.replace("驻新疆办事处", "驻疆办事处").replace("雅马里克山","雅玛里克山")
     prefix = canonical(locality).removesuffix("市")
     if prefix and name.startswith(prefix):
@@ -261,7 +267,8 @@ def _merge(city,places,extra,trip,*,trace=None,aliases=None):
         if not p.name.strip() or infrastructure(p.name):
             _drop(trace,p.id,"infrastructure")
             continue
-        if p.theme!="美食" and (non_visit(p.name) or p.category in ("大洲","国家","行政区划")):
+        if p.theme!="美食" and (non_visit(p.name) or p.category in ("大洲","国家","行政区划")
+                              or (p.name not in must and support_only(p.name))):
             _drop(trace,p.id,"non_visit")
             continue
         if p.name not in must and p.theme!="美食" and not VENUE.search(folded(p.name)) and (_FACILITY.search(folded(p.name)) or
@@ -276,12 +283,14 @@ def _merge(city,places,extra,trip,*,trace=None,aliases=None):
             if km > discovery.local_radius(city):
                 if leads is None:
                     leads = {canonical(n) for n in landmarks.pending(city,(),trip)}
-                if p.name in must or (km <= 50 and p.source_url and canonical(p.name) in leads
-                                      and not discovery.rural(city)):
+                if p.name in must or (km <= 50 and p.source_url and not discovery.rural(city)
+                                      and (canonical(p.name) in leads or p.retrieval_channel in ("grade","seed"))):
                     city.setdefault("_nearby_leads",{}).setdefault(p.id, dict(
                         name=p.name, kind=p.category, theme=p.theme, indoor=p.indoor,
                         latitude=p.latitude, longitude=p.longitude, tourism="attraction",
-                        source=p.source, source_url=p.source_url, nearby_id=p.id))
+                        source=p.source, source_url=p.source_url, nearby_id=p.id,
+                        retrieval_channel=p.retrieval_channel,
+                        business=dict(keytag=p.keytag,rating=p.rating,opentime_week=p.opentime_week)))
                     _drop(trace,p.id,"pending_roundtrip")
                 else:
                     _drop(trace,p.id,"outside_local_radius")
@@ -420,6 +429,18 @@ def ordinary_park(p):
             and not re.search("国家|森林|湿地|地质|遗址|植物|风景|海滨|national", p.name, re.I))
 
 
+def visit_focus(p):
+    """Six-factor planning only. Keep shortlist and legacy weighting on focus()."""
+    match = focus(p.name, p.category, p.theme)
+    if match[0] or p.theme == "美食" or ordinary_park(p):
+        return match
+    if re.search("壁画|宗祠|书院|古镇|古桥|寺$|桥$|厅$|古城|宫殿|宫$|坛$|遗产", p.name):
+        return "文化", 36, "参观传统建筑与人文景观"
+    if re.search("瀑布|草原|峡谷|湿地|梯田|雪山|竹林|桦林|峰$|湖$|溪$|山谷|园$", p.name):
+        return "自然", 34, "欣赏山水或园林景观"
+    return match
+
+
 def landmark_weight(p, city):
     """Evidence of destination-specific interest, independent of travel mode."""
     if p.latitude is None or p.id.startswith(("idea-", "meal-", "flex-")):
@@ -472,8 +493,13 @@ def connections(city, pool, trip):
 
 def transfer(origin, dest, roads):
     leg = travel(origin,dest)
+    if leg["distance"] is not None:
+        leg["distance_source"] = "坐标估算"
     minutes = roads.get((origin.id,dest.id))
     if minutes and leg["mode"]!="步行":
+        km = getattr(roads, "distances", {}).get((origin.id,dest.id))
+        if km is not None:
+            leg.update(distance=round(km,3),distance_source=provider(roads,(origin.id,dest.id))+" 驾车路网")
         leg.update(minutes=minutes+10, mode="驾车",source=f"{provider(roads,(origin.id,dest.id))} 驾车时间含 10 分钟上下车余量，不含实时路况。")
     return leg
 

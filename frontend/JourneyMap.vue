@@ -22,6 +22,7 @@ const selected = computed(() => {
   return Math.max(0, entries.findIndex(e => e.key === props.activeKey))
 })
 const current = computed(() => route.value.entries[selected.value])
+const hasPins = computed(() => route.value.entries.some(entry => entry.point))
 
 const media = window.matchMedia('(max-width: 910px)')
 const mobile = ref(media.matches)
@@ -90,16 +91,56 @@ function fit() {
   needsFit = !canvas.value?.clientHeight
   if (needsFit) return
   const points = Array.from(markers.values(), marker => marker.getLatLng())
-  if (points.length) map.fitBounds(L.latLngBounds(points), { padding: [34, 34], maxZoom: 15, animate: false })
+  if (points.length) map.fitBounds(L.latLngBounds(points), { paddingTopLeft:[38,34], paddingBottomRight:[38,58], maxZoom: 15, animate: false })
   else if (located(props.city)) map.setView([props.city.latitude, props.city.longitude], 12)
-  else map.setView([0, 0], 2)
+}
+// Keep nearby labels clickable without changing the route coordinates.
+function separatePins() {
+  if (!map || map.getZoom()===undefined) return
+  const used:L.Point[]=[]
+  const size=map.getSize()
+  for(const marker of markers.values()){
+    const node=marker.getElement()
+    if(!node) continue
+    const origin=map.latLngToContainerPoint(marker.getLatLng())
+    let point=origin
+    for(let radius=4;radius<=40 && used.some(p=>p.distanceTo(point)<33);radius+=4){
+      for(let n=0;n<8;n++){
+        const angle=n*Math.PI/4
+        const candidate=origin.add(L.point(Math.cos(angle)*radius,Math.sin(angle)*radius))
+        if(candidate.x<16 || candidate.x>size.x-16 || candidate.y<16 || candidate.y>size.y-16) continue
+        if(used.every(p=>p.distanceTo(candidate)>=33)){point=candidate;break}
+      }
+    }
+    used.push(point)
+
+    node.style.translate=(point.x-origin.x)+'px '+(point.y-origin.y)+'px'
+  }
+  // Place the selected name on the side with room for the label and no neighbouring pins.
+  let i=0
+  for(const marker of markers.values()){
+    const node=marker.getElement()
+    if(!node) continue
+    const point=used[i++]
+    const free=(direction:number)=>used.every(other=>{
+      const dx=(other.x-point.x)*direction
+      return dx<=0 || dx>168 || Math.abs(other.y-point.y)>34
+    })
+    const right=point.x<size.x-166 && free(1)
+    const left=point.x>166 && free(-1)
+    node.classList.toggle('reverse',!right && left)
+    node.classList.toggle('crowded',!right && !left)
+  }
 }
 function draw() {
   if (!map) return
   layer.clearLayers()
   markers.clear()
   const line = route.value.stops.map(p => L.latLng(p.latitude, p.longitude))
-  if (line.length > 1) L.polyline(line, { color: '#195952', weight: 3, dashArray: '5 7', interactive: false }).addTo(layer)
+  if (line.length > 1) {
+    L.polyline(line, {color:'#fffaf4', opacity:.9, weight:6, interactive:false}).addTo(layer)
+    L.polyline(line, {color:'#da5a18',weight:3.5,dashArray:'7 7',interactive:false,className:'itinerary-line'}).addTo(layer)
+  }
   route.value.entries.forEach((entry, i) => {
     if (!entry.point) return
     const icon = L.divIcon({
@@ -108,20 +149,24 @@ function draw() {
     })
     const marker = L.marker([entry.point.latitude, entry.point.longitude], {
       icon, title: entry.label + ' · ' + entry.name, keyboard: true
-    }).addTo(layer)
-    const element = marker.getElement()
-    element?.setAttribute('aria-label', (i + 1) + ' ' + entry.label + ' ' + entry.name)
-    element?.addEventListener('keydown', e => {
-      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); choose(i) }
     })
+    marker.on('add',()=>{
+      const element = marker.getElement()
+      element?.setAttribute('data-place',entry.name)
+      element?.setAttribute('aria-label', (i + 1) + ' ' + entry.label + ' ' + entry.name)
+      element?.addEventListener('keydown', e => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); choose(i) }
+      })
+    }).addTo(layer)
     marker.on('click', () => choose(i))
     markers.set(i, marker)
   })
   fit()
+  separatePins()
   highlight()
 }
 function syncSize() {
-  if (!canvas.value?.clientHeight || !canvas.value.clientWidth) return
+  if (!hasPins.value || !canvas.value?.clientHeight || !canvas.value.clientWidth) return
   if (map) {
     map.invalidateSize({ animate: false })
     if (needsFit) fit()
@@ -129,6 +174,7 @@ function syncSize() {
     return
   }
   map = L.map(canvas.value, { scrollWheelZoom: false, zoomControl: false })
+  map.on('zoomend moveend resize',separatePins)
   map.attributionControl.setPrefix(false)
   L.control.zoom({ zoomInTitle: '放大地图', zoomOutTitle: '缩小地图' }).addTo(map)
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -172,9 +218,12 @@ onUnmounted(() => {
       </button>
       <div v-show="expanded" class="map-body">
         <div class="map-viewport">
-          <div ref="canvas" class="map-canvas" aria-label="当日地点分布"></div>
-          <button type="button" class="map-fit" aria-label="查看全部地点" @click="fit"><LocateFixed :size="18"/></button>
-          <span class="map-note">{{ failed ? '底图未载入 · ' : loaded ? '' : '正在加载底图 · ' }}预览 · 连线表示行程顺序</span>
+          <div v-show="hasPins" ref="canvas" class="map-canvas" :class="{schematic:!loaded}" aria-label="当日地点分布"></div>
+          <template v-if="hasPins">
+            <button type="button" class="map-fit" aria-label="查看全部地点" @click="fit"><LocateFixed :size="18"/></button>
+            <span class="map-note">{{ failed ? '底图未载入 · ' : loaded ? '' : '正在加载底图 · ' }}连线表示游览顺序</span>
+          </template>
+          <p v-else role="status" class="map-empty">当天暂无可定位的地点，请核对景点信息。</p>
         </div>
         <div class="map-actions">
           <label class="navigation-target">外部导航

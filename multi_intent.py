@@ -17,7 +17,13 @@ _settlements = _choices(locality_names())
 # Keep an explicit parent with its settlement, including namesakes outside
 # the built-in centres. Only the resolver can confirm that the pair exists.
 _parent = _choices(PREFECTURES | {"北京","上海","重庆","天津"}) + "市?"
-_place = re.compile(fr"(?P<locality>(?:{_region})?(?:{_parent})?{_settlements})|(?P<city>(?:{_region})?{_cities}市?)|(?P<region>{_region})")
+# Capture named destinations only at a travel boundary. "泉州逛古城" is a city
+# plus an activity, while "去松溪古城和乌镇" names two distinct visits.
+_named_site = (r"(?:^|(?<=[去到从往在和与及、，,→回至]))"
+               r"(?:(?![去到从往和与及想玩看逛游住返吃或再])[一-鿿]){1,22}?"
+               r"(?:古城|(?<!镇)古镇|风景区|景区|村|寨)"
+               r"(?=$|[，,。;；、和与及或再去到返看玩逛游旅住吃拍想出回→\d一二两三四五六七八九十])")
+_place = re.compile(fr"(?P<locality>{_named_site}|(?:{_region})?(?:{_parent})?{_settlements})|(?P<city>(?:{_region})?{_cities}市?)|(?P<region>{_region})")
 # A street, district, food preference or park may contain another city's name.
 _non_stop = re.compile(r"(?:[东西南北中]?路|[东西南北]?街|区|县|镇|村|公园|饭店|酒店|火锅|烤鸭|小吃|菜|面馆|拉面|美食街|大学|博物馆|广场|机场大巴|金山|啤酒|小面|羊肉串)")
 _negative = re.compile(r"(?:不要|不想|不打算|不考虑|不安排|不含|不|别|避开|排除|跳过|除了?)(?:再|想|去|到|游玩|游览|经过|途经|包括|从|在)*$")

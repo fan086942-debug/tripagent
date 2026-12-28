@@ -1,3 +1,4 @@
+import {sampleTrip} from './sampleTrips'
 import {computed, onMounted, reactive, ref, nextTick, watch} from 'vue'
 import {inject,provide,type InjectionKey} from 'vue'
 import {useRoute,useRouter} from 'vue-router'
@@ -7,15 +8,13 @@ import {useHistory} from './useHistory'
 import type {Trip,Version,Item,RouteStop,RouteIntent} from './types'
 import {Mountain, Landmark, Utensils, Camera} from 'lucide-vue-next'
 import {recommend, cityFrom, advice, regionOf, regionalChoices} from './suggestions'
-import {useCover, type City} from './useCover'
+import type {City} from './useCover'
 
 function createJourney(username:string){
 const router=useRouter(),route=useRoute()
 const lastKey='trip.last:'+username, draftKey='trip.input:'+username
 const choices = ['自然','文化','美食','摄影']
 const themeIcons = [Mountain,Landmark,Utensils,Camera]
-const examples = ['两个人周末去泉州，想逛古城、吃小吃','想去大理玩三天，看湖、骑行，慢一点','去青岛两天，想沿海拍照，预算 3000 元']
-const example = ref(0)
 const composer = ref<HTMLTextAreaElement>()
 const modes=['待定','飞机','高铁','火车','自驾','大巴','当地出发']
 const lodgings=['智能推荐','经济酒店','舒适酒店','民宿','青旅','度假酒店','已安排']
@@ -23,11 +22,13 @@ const initial = {origin:'',return_to:'',stops:[] as RouteStop[],destination:'',l
   stay:'智能推荐',rooms:1,nightly:null as number|null,fare:null as number|null,arrival:'待定',departure:'待定',mobility:'智能推荐',
   themes:[] as string[],pace:'适中',walk_limit:null as number|null,must:'',avoid:''}
 const form=reactive({...initial,themes:[] as string[]})
-type Step='start'|'discover'|'style'|'confirm'|'result'
+type Step='start'|'discover'|'confirm'|'result'
 const step=computed(()=>route.name as Step)
 const choosing=ref(false)
 
 const prompt=ref(''),message=ref(''),error=ref('')
+type IntakeReview = {notes?: string[], mode?: string, confirm_dates?: boolean}
+const intakeReview=ref<IntakeReview>({})
 const region=ref('')
 const comparison=ref<string[]>([]), sideTrips=ref<string[]>([])
 const multi=computed(()=>form.stops.length>1)
@@ -40,7 +41,7 @@ function acceptRegionRoute(){
   form.stops=suggestions.value.slice(0,2).map(({city},i)=>({city,days:i?Math.floor(days/2):Math.ceil(days/2),transport:'智能推荐'}))
   form.destination=form.stops[0].city
   form.days=days
-  go('style')
+  go('confirm')
 }
 function leaveRoute(){
   form.stops=[]
@@ -54,16 +55,15 @@ const visibleMatches=computed(()=>matches.value.filter(m=>[m.name,m.label,m.area
 const ambiguous=computed(()=>matches.value.some(m=>m.exact))
 const corrections=ref<Record<string,string[]>>({})
 const baseName=computed(()=>activeCity.value?.level && activeCity.value.level!=='城市' ? activeCity.value.name : activeCity.value?.name.replace(/市$/,'')+'市区')
-const suggestions=computed(()=>comparison.value.length ? comparison.value.map(city=>({city,description:advice(city,[])})) : region.value ? regionalChoices(region.value) : recommend(prompt.value,form.themes))
+const suggestions=computed(()=>comparison.value.length ? comparison.value.map(city=>({city,description:advice(city,[])})) : region.value ? regionalChoices(region.value) : recommend(intakeReview.value.notes?.length ? '' : prompt.value,form.themes))
 const confirmRegion=computed(()=>regionOf(form.destination))
 const intro=computed(()=>multi.value?'各站共用旅行偏好，转城当天会为交通留出时间。':advice(form.destination,form.themes))
 const travelToday=()=>new Date(Date.now()+8*3600000).toISOString().slice(0,10)
 const minDate=ref(travelToday())
 function refreshDate(){minDate.value=travelToday()}
-const steps:Step[]=['start','discover','style','confirm','result']
+const steps:Step[]=['start','discover','confirm','result']
 const previousCity=ref('')
 const placesCity=ref('')
-const previousStep=ref<'style'|'confirm'>('style')
 const checkPlaces=ref(false)
 const hasPlaces=computed(()=>Boolean(form.must || form.avoid))
 const hasWishes=computed(()=>hasPlaces.value || (form.walk_limit!=null && String(form.walk_limit)!==''))
@@ -71,7 +71,6 @@ const wishes=ref<HTMLDetailsElement>()
 const openWishes=ref(false)
 const transport=ref<HTMLDetailsElement>()
 const screen=computed(()=>matches.value.length?'matches':step.value)
-const returning=ref(false)
 
 try {
   const saved=JSON.parse(sessionStorage.getItem(draftKey)||'null')
@@ -79,53 +78,60 @@ try {
     Object.assign(form,saved.form)
     comparison.value=saved.comparison||[]
     sideTrips.value=saved.sideTrips||[]
+    intakeReview.value=saved.intakeReview || {}
     prompt.value=saved.prompt
     region.value=saved.region
     choosing.value=saved.choosing
     previousCity.value=saved.previousCity
-    previousStep.value=saved.previousStep
     checkPlaces.value=saved.checkPlaces
     openWishes.value=hasWishes.value || checkPlaces.value
   }
 } catch {sessionStorage.removeItem(draftKey)}
-watch([form,prompt,region,sideTrips,comparison,choosing,previousCity,previousStep,checkPlaces],()=>{
-  sessionStorage.setItem(draftKey, JSON.stringify({form,comparison:comparison.value,sideTrips:sideTrips.value,prompt:prompt.value,region:region.value,
-    choosing:choosing.value,previousCity:previousCity.value,previousStep:previousStep.value,checkPlaces:checkPlaces.value}))
+watch([form,prompt,intakeReview,region,sideTrips,comparison,choosing,previousCity,checkPlaces],()=>{
+  sessionStorage.setItem(draftKey, JSON.stringify({form,intakeReview:intakeReview.value,comparison:comparison.value,sideTrips:sideTrips.value,prompt:prompt.value,region:region.value,
+    choosing:choosing.value,previousCity:previousCity.value,checkPlaces:checkPlaces.value}))
 })
-watch(screen,(next,previous)=>{
-  if(next==='style') openWishes.value=Boolean(hasWishes.value || checkPlaces.value)
-  if(previous!=='matches') returning.value=next!=='matches' && steps.indexOf(next)<steps.indexOf(previous)
+watch(screen,next=>{
+  if(next==='confirm') openWishes.value=Boolean(hasWishes.value || checkPlaces.value)
 })
 function go(next:Step) {
   matches.value=[]
   matchingStop.value=-1
   matchFilter.value=''
   corrections.value={}
-  void router.push({name:next})
+  const navigation=router.push({name:next})
   message.value=error.value=''
   retry.value=null
-  nextTick(()=>{
+  void navigation.then(()=>nextTick()).then(()=>{
     window.scrollTo(0,0)
     document.querySelector<HTMLElement>('main h1')?.focus({preventScroll:true})
   })
 }
 function back() {
-  if(matches.value.length) {returning.value=true;matches.value=[];matchFilter.value='';return}
+  if(step.value==='result' && trip.value?.id.startsWith('sample-')) {go('start');return}
+  if(matches.value.length) {
+    if(step.value==='confirm' && previousCity.value) {
+      form.destination=previousCity.value
+      previousCity.value=''
+    }
+    matchingStop.value=-1
+    matches.value=[]
+    matchFilter.value=''
+    return
+  }
   if(step.value==='discover' && previousCity.value) {
     form.destination=previousCity.value
     previousCity.value=''
-    go(previousStep.value)
-    returning.value=true
+    go('confirm')
     return
   }
-  if(step.value==='style' && choosing.value && hasPlaces.value) placesCity.value=form.destination
-  if(step.value==='style' && !choosing.value) go('start')
+  if(step.value==='confirm' && choosing.value && hasPlaces.value) placesCity.value=form.destination
+  if(step.value==='confirm' && !choosing.value) go('start')
   else go(steps[steps.indexOf(step.value)-1])
 }
 function explore(area='') {
-  if((step.value==='style'||step.value==='confirm') && !confirmRegion.value) {
+  if(step.value==='confirm' && !confirmRegion.value) {
     previousCity.value=form.destination
-    previousStep.value=step.value
   }
   region.value=area
   choosing.value=true
@@ -163,9 +169,8 @@ function finishChoice() {
   const changed=original && original!==form.destination
   placesCity.value=''
   if(changed && hasPlaces.value) checkPlaces.value=true
-  const next=previousCity.value ? previousStep.value : step.value==='confirm'?'confirm':'style'
   previousCity.value=''
-  go(checkPlaces.value?'style':next)
+  go('confirm')
 }
 function choose(city:string) {
   form.stops=[]
@@ -179,16 +184,51 @@ function choose(city:string) {
   form.destination=city.trim()
   action(async()=>{if(await checkName(form.destination)) finishChoice()})
 }
-function reviewMust() {
-  if(checkPlaces.value) { if(wishes.value) wishes.value.open=true; return }
-  if(multi.value || !form.must.trim() || Object.keys(corrections.value).length) return go('confirm')
-  action(async()=>{
-    const names=[...new Set(list(form.must))].slice(0,15)
-    const hints=await Promise.all(names.map(async name=>[name,await api<string[]>('matches?landmark=true&q='+encodeURIComponent(name))]))
-    corrections.value=Object.fromEntries(hints.filter(([,items])=>items.length))
-    if(!Object.keys(corrections.value).length) go('confirm')
-    else if(wishes.value) wishes.value.open=true
+async function changeDestination(value:string) {
+  const name=value.trim()
+  if(multi.value || working.value) return false
+  if(name===form.destination && !preview.value && !locating.value) previewAttempt.value++
+  if(name.length<2 || name.length>100) {
+    error.value='请填写完整的目的地名称。'
+    return false
+  }
+  if(regionOf(name)) {explore(regionOf(name));return false}
+  let ready=false
+  await action(async()=>{
+    const old=form.destination
+    validatingCity.value=name!==old
+    form.destination=name
+    try {
+      if(!await checkName(name)) {
+        previousCity.value=old
+        return
+      }
+    } catch (err) {form.destination=old; throw err}
+    finally {validatingCity.value=false}
+    if(old!==form.destination) {
+      if(hasPlaces.value) checkPlaces.value=true
+      corrections.value={}
+      region.value=''
+    }
+    ready=true
   })
+  return ready
+}
+async function reviewMust(){
+  if(checkPlaces.value) {
+    if(wishes.value) wishes.value.open=true
+    error.value='请先确认是否保留原目的地的地点偏好。'
+    return false
+  }
+  if(multi.value || !form.must.trim() || Object.keys(corrections.value).length) return true
+  const names=[...new Set(list(form.must))].slice(0,15)
+  const hints=await Promise.all(names.map(async name=>[name,await api<string[]>('matches?landmark=true&q='+encodeURIComponent(name))]))
+  corrections.value=Object.fromEntries(hints.filter(([,items])=>items.length))
+  if(!Object.keys(corrections.value).length) return true
+  if(wishes.value) wishes.value.open=true
+  await nextTick()
+  wishes.value?.scrollIntoView({block:'center'})
+  return false
 }
 function replaceMust(oldName:string, name:string) {
   form.must=list(form.must).map(v=>v===oldName?name:v).join('、')
@@ -204,23 +244,15 @@ const activeDay = computed(()=>plan.value?.days[dayIndex.value])
 const segment=computed(()=>plan.value?.segments?.find(s=>s.start_day<=dayIndex.value+1 && dayIndex.value+1<s.start_day+s.days))
 const activeCity=computed(()=>segment.value?.city || plan.value?.city)
 const localIndex=computed(()=>dayIndex.value+1-(segment.value?.start_day || 1))
-const dayHeader = ref<HTMLElement>()
-async function turnDay(index:number) {
-  if(!plan.value?.days[index]) return
-  dayIndex.value=index
-  await nextTick()
-  const header=dayHeader.value
-  if(!header) return
-  header.querySelector<HTMLElement>('select,button[aria-pressed="true"]')?.focus({preventScroll:true})
-  header.scrollIntoView({block:'start',behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'})
-}
 const evening = computed(()=>hotel.value?.evenings?.[localIndex.value] ?? activeDay.value?.evening)
 const sky = computed(()=>activeDay.value?.weather)
 const preview = ref<City>()
 const locating = ref(false)
-const previewName = computed(()=>!matches.value.length && ['style','confirm'].includes(step.value)
+const previewAttempt=ref(0)
+const validatingCity=ref(false)
+const previewName = computed(()=>!validatingCity.value && !matches.value.length && step.value==='confirm'
   && !confirmRegion.value ? form.destination.trim() : '')
-watch(previewName, async (name, _, cleanup)=>{
+watch([previewName,previewAttempt], async ([name], _, cleanup)=>{
   preview.value=undefined
   locating.value=name.length>=2
   if (!locating.value) return
@@ -230,15 +262,11 @@ watch(previewName, async (name, _, cleanup)=>{
     const response=await fetch('/api/destination?q='+encodeURIComponent(name),{signal:controller.signal})
     if (!response.ok) return
     const city=await response.json()
+    if(!city?.name || !Number.isFinite(city.latitude) || !Number.isFinite(city.longitude)) return
     if (!controller.signal.aborted) preview.value=city
   } catch { /* Planning can continue without a preview. */ }
   finally { if (!controller.signal.aborted) locating.value=false }
 },{immediate:true})
-const {photo:cover, loading:coverLoading, retry:retryCover} = useCover(
-  computed(()=>step.value==='result' ? activeCity.value : preview.value || (previewName.value ? {name:previewName.value} : undefined)),
-  computed(()=>step.value==='result' ? activeDay.value?.date || minDate.value : form.start || minDate.value))
-const stages = ['旅行偏好','出行信息']
-const stage = computed(()=>steps.indexOf(step.value)-steps.indexOf('style'))
 const stay = computed(()=>segment.value?.stay || plan.value?.stay_plan)
 const hotel = computed(()=>stay.value?.options[stay.value.selected])
 const outing = computed(()=>activeDay.value?.outing)
@@ -273,6 +301,7 @@ function show(name:string, item?:Item) {
   panel.value?.showModal()
 }
 async function parse(undecided=false) {
+  intakeReview.value={}
   comparison.value=[]
   sideTrips.value=[]
   previousCity.value=''
@@ -287,8 +316,9 @@ async function parse(undecided=false) {
   }
   await action(async()=>{
     progress.value='正在整理你的想法'
-    const result=await api<{fields:Partial<typeof initial>,route?:RouteIntent}>('intake',{text:prompt.value,destination:''})
+    const result=await api<IntakeReview & {fields:Partial<typeof initial>,route?:RouteIntent}>('intake',{text:prompt.value,destination:''})
     Object.assign(form,initial,{themes:[]},result.fields)
+    intakeReview.value={notes:result.notes, mode:result.mode, confirm_dates:result.confirm_dates}
     setPreferences(result.fields)
     form.rooms=Math.ceil(form.travelers/2)
     if(result.route?.kind==='unknown' && result.route.warning) throw new Error(result.route.warning)
@@ -308,7 +338,7 @@ async function parse(undecided=false) {
         if(form.days>15) throw new Error(intent.warning || '行程超过15天，请减少停留天数。')
         region.value=''
         choosing.value=false
-        go('style')
+        go('confirm')
         message.value=intent.warning || ''
         return
       }
@@ -318,7 +348,7 @@ async function parse(undecided=false) {
     if(region.value) return explore(region.value)
     choosing.value=!form.destination
     if(!choosing.value && !await checkName(form.destination)) return
-    go(choosing.value?'discover':'style')
+    go(choosing.value?'discover':'confirm')
   })
 }
 function selectVersion(version:Version) {
@@ -336,6 +366,7 @@ async function load(id:string, latest=false) {
   trip.value=data
   comparison.value=[]
   sideTrips.value=[]
+  intakeReview.value={}
   const s=data.settings
   Object.assign(form,initial,s,{stops:s.stops?.map(stop=>({...stop}))||[],must:s.must.join('、'),avoid:s.avoid.join('、')})
   setPreferences(s)
@@ -350,7 +381,10 @@ async function load(id:string, latest=false) {
   } else plan.value=null
   if(data.versions.length) {
     if(route.params.id!==id) await router.push({name:'result',params:{id}})
-  } else if(step.value!=='confirm') await router.replace({name:'confirm'})
+  } else {
+    if(step.value!=='confirm') await router.replace({name:'confirm'})
+    if(data.job?.status!=='running') message.value='暂时没有生成可用行程，出行条件已保留。'
+  }
 }
 function retryJob() {
   if(confirmRegion.value) return explore(confirmRegion.value)
@@ -377,6 +411,7 @@ function generate() {
       }
       form.destination=form.stops[0].city
     }else if(!await checkName(form.destination)) return
+    if(!await reviewMust()) return
     const settings={...form,must:list(form.must),avoid:list(form.avoid),walk_limit:String(form.walk_limit)===''?null:form.walk_limit}
     settings.fare=form.fare==null||String(form.fare)===''?null:Number(form.fare)
     if(settings.fare!==null && settings.fare>form.budget) {
@@ -425,6 +460,7 @@ function restore(id:string) {
   })
 }
 function reset() {
+  intakeReview.value={}
   comparison.value=[]
   sideTrips.value=[]
   previousCity.value=''
@@ -443,12 +479,21 @@ function reset() {
 function resume(){
   const id=String(route.params.id||'')
   if(step.value==='result'){
+    const sample=sampleTrip(id)
+    if(sample){
+      trip.value=sample
+      const version=sample.versions[0]
+      selectVersion(version)
+      const index=Number(route.query.day)-1
+      if(version.days[index]) dayIndex.value=index
+      return
+    }
     if(!/^[a-f0-9-]{32,36}$/i.test(id)) {void router.replace('/');return}
     if(trip.value?.id!==id || !plan.value) {
       plan.value=null
       restore(id)
     }
-  } else if(['style','confirm'].includes(step.value) && !form.destination){
+  } else if(step.value==='confirm' && !form.destination){
     if(previousCity.value) form.destination=previousCity.value
     else void router.replace({name:'start'})
   }
@@ -477,15 +522,15 @@ return {
   activeCity,segment,localIndex,multi,routeTitle,sideTrips,comparison,acceptRegionRoute,leaveRoute,matchingLabel,
   acceptName, activeDay, addOuting, alternatives, ambiguous, back, baseName, canSave,
   cancel, change, checkPlaces, choices, choose, chooseStay, clock, composer,
-  confirmRegion, corrections, cover, coverLoading, retryCover, current, dayHeader, dayIndex, deleteError,
-  deleting, detail, draft, drawer, error, evening, example, examples,
-  explore, form, generate, hasWishes, history, hotel, intro, jobId,
+  confirmRegion, corrections, changeDestination, current, dayIndex, deleteError,
+  deleting, detail, draft, drawer, error, evening,
+  explore, form, generate, intakeReview, hasWishes, history, hotel, intro, jobId,
   locating, locks, lodgings, matchFilter, matches, message, minDate, refreshDate, question, modes,
   openHistory, openWishes, outing, panel, parse, phase, plan, preview,
   previewName, price, progress, prompt, region, removeTrip, replaceMust, reset,
-  restore, retry, retryJob, returning, reviewMust, revise, save, screen,
-  selectVersion, show, sky, stage, stages, stay, step, suggestions,
-  themeIcons, toggle, toggleTheme, transport, trip, turnDay, visibleMatches, wishes,
+  restore, retry, retryJob, reviewMust, revise, save, screen,
+  selectVersion, show, sky, stay, step, suggestions,
+  themeIcons, toggle, toggleTheme, transport, trip, visibleMatches, wishes,
   working
 }
 }

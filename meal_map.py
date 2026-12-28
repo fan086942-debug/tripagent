@@ -56,6 +56,9 @@ def select(food,origin,dest,rows,trip,dishes,seen,weekday,walk_left,before,after
         dish = dish_hint(name,dishes)
         detour = max(0,km+extra)
         score = -km*3-detour*6
+        rating = r.get("rating")
+        if type(rating) in (float,int) and 0 < rating <= 5:
+            score += (rating-4)*.25
         if prefer:
             score += 10 if dish else 0
             score -= 12 if name in seen else 0
@@ -139,7 +142,15 @@ def attach_meals(city,days,stay,trip,revision=None,base=None):
             else:
                 left-=select(lunch,origin,dest,listings,trip,dishes,seen,weekday,left,before,after)
             if lunch.get("recommended"):
-                name=lunch["recommended"]["name"]
+                picked = lunch["recommended"]
+                if not fixed and picked.get("km") is not None:
+                    # Do not replace the following leg, which still starts at the sight.
+                    item = next((it for it in day["items"] if it.get("food") is lunch), None)
+                    if item and item.get("leg") and item["place"]["id"].startswith("meal-"):
+                        item["leg"] = dict(item["leg"], distance=round(picked["km"]*1.35,2),
+                            distance_source="坐标估算", estimated=True,
+                            source="按推荐餐厅坐标估算，含绕行余量。下一段按午餐前景点估算。")
+                name=picked["name"]
                 seen.add(name)
                 for history in histories:
                     history.add(name)

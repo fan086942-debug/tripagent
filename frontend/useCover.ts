@@ -4,7 +4,7 @@ type Photo = {
   src:string, title:string, source:string, author?:string,
   license?:string, taken?:number, position?:string, distance_km?:number
 }
-export type City = {name:string, latitude?:number, longitude?:number, country_code?:string, region?:string, demo?:boolean}
+export type City = {name:string, retrieval?:{complete:boolean; failed_sources:string[]; missing?:string[]; skipped:number; timed_out:number; errors:number}, latitude?:number, longitude?:number, country_code?:string, region?:string, demo?:boolean}
 
 function localPhoto(city:City, month:number): Photo | undefined {
   const name = city.name.replace(/市$/, '')

@@ -107,16 +107,161 @@ def explicit_destination(text):
     return VISIT.search(positive)
 
 
+
+# Scope extends across enumerations until punctuation, contrast or a new request.
+# Double negatives and rhetorical questions are left for the traveler to confirm.
+_THEME_WORDS = {
+    "自然": ("自然", "风景", "山水", "看山", "看水", "爬山", "登山", "看海", "海风", "海景", "海边", "户外", "雪山", "瀑布", "峡谷", "草原", "冰川", "洱海", "湖泊"),
+    "文化": ("文化", "人文", "艺术", "历史", "博物馆", "古迹", "古建", "古城", "古镇", "非遗", "民俗", "风土人情"),
+    "美食": ("美食", "小吃", "吃"), "摄影": ("摄影", "拍照"),
+}
+_LANDSCAPE = re.compile("雪山|湖泊|湖(?!北|南|州)|洱海|瀑布|草原|冰川|峡谷")
+_AMBIGUOUS = r"(?:不是不|并非不|不能不|不得不|怎么会不|谁不|难道不?|岂能)(?:想|喜欢|希望)?"
+_NEGATIVE = (r"不(?!但|仅|光|只|过|赶)(?:太|再|怎么|特别|是很)?(?:想要|想|喜欢|希望|需要|爱|要|打算|考虑|愿意)?"
+             r"|(?<!特)别(?!墅)|避开|拒绝|排除|无意|没兴趣")
+_BREAK = r"[，,。;；！？!?\n]|但是?|不过|而是|改为|只想|也想|还想|更想|希望|想要|想|喜欢|偏爱"
+_SCOPE = re.compile(f"(?P<unsure>{_AMBIGUOUS})|(?P<negative>{_NEGATIVE})|(?P<reset>{_BREAK})")
+# A trailing refusal only governs the adjacent list of activities. Do not
+# consume an earlier request, city name, or the start of a new object.
+_ACTIVITY = "(?:" + "|".join(sorted(
+    {word for words in _THEME_WORDS.values() for word in words}
+    | {"看湖", "徒步", "爬坡", "自然景点", "文化景点", "辣", "辣的"},
+    key=lambda word: (-len(word), word))) + ")"
+# Each declined list item may have its own verb (爬山和逛博物馆都不想去).
+_ACTIVITY_ITEM = rf"(?:参观|游览|参加|逛|去|看)?{_ACTIVITY}"
+_ACTIVITY_LIST = rf"{_ACTIVITY_ITEM}(?:\s*(?:、|和|或|跟|以及|还有|及)\s*{_ACTIVITY_ITEM})*"
+_POSTFIX = re.compile(
+    rf"(?P<objects>{_ACTIVITY_LIST})"
+    r"\s*(?:我|我们)?(?:都|也|就|先|还是|这次|暂时){0,3}"
+    r"(?:(?P<ambiguous>不是不|并非不|不能不|不得不|难道不)(?:想|喜欢|希望)?"
+    r"|不(?:太|再|怎么)?(?:想要|想|喜欢|希望|需要|爱|要|打算|考虑|愿意|行|感兴趣|(?=去|看|逛|吃|玩|参加|安排|参观|拍|爬))"
+    r"|别|算了|没兴趣|免了|免谈|除外|跳过)"
+    r"(?:再)?(?:去|看|逛|吃|玩|参加|安排|参观|拍|爬|考虑)?(?:了|吧)?"
+    r"(?P<question>吗|么|[？?])?(?=\s*(?:$|[，,。;；！？!?]|但是?|不过|而是|改为|只想|也想|还想|更想|想|喜欢|希望|也不|还不))"
+)
+
+# Mask the entire scope before scanning for 不去 or a city. A neutral choice
+# is neither a preference nor an instruction to avoid a place.
+_CHOICE = r"(?:去不去|逛不逛|看不看|爬不爬|拍不拍|吃不吃|参观不参观)"
+_ANY = r"(?:都|也)?(?:行(?!程)|可以|没问题|无所谓|随意)"
+_NEUTRAL = re.compile(
+    rf"(?:{_ACTIVITY_LIST}\s*{_CHOICE}|{_CHOICE}\s*{_ACTIVITY_LIST})\s*[，,]?\s*{_ANY}"
+)
+_EXCEPT_SUFFIX = re.compile(
+    rf"(?P<objects>{_ACTIVITY_LIST})\s*(?:以外|之外)的?\s*[，,]?\s*"
+    rf"(?:其他|其它|其余|别的|剩下的)?{_ANY}(?P<question>吗|么|[？?])?"
+)
+_EXCEPTION = re.compile(
+    r"(?<![排消去解清剔])除(?!外)(?:了|去)?\s*(?P<objects>[^，,。;；！？!?\n]{1,48}?)(?:以外|之外|外)?\s*[，,;；]?\s*"
+    rf"(?:(?P<excepted>(?:其他|其它|其余|别的|剩下的)?{_ANY})(?P<question>吗|么|[？?])?"
+    r"|(?P<additional>(?:我|我们)?(?:还|也|更|另外|再|并且|另外还)(?:想|要|希望|喜欢|去|看|逛))"
+    r"|(?=[，,。;；！？!?]|$))"
+)
+
+
+def _mask_choices(text, blocked, notes, limitations):
+    def exception(match):
+        objects = match["objects"].strip()
+        if match.groupdict().get("additional"):
+            return objects + "，" + match["additional"]
+        blocked.update(_mentioned_themes(objects))
+        if (match.re is _EXCEPT_SUFFIX or match["excepted"]) and not match["question"] and re.fullmatch(_ACTIVITY_LIST, objects):
+            limitations.append(f"「{match[0]}」")
+        else:
+            notes.append(f"「{match[0]}」的范围不明确，请确认目的地和旅行兴趣。")
+        return "，"
+
+    def neutral(match):
+        blocked.update(_mentioned_themes(match[0]))
+        return "，"
+
+    text = _EXCEPTION.sub(exception, text)
+    return _NEUTRAL.sub(neutral, _EXCEPT_SUFFIX.sub(exception, text))
+
+
+def without_declined_activities(text):
+    # “博物馆不想去” should not be interpreted as rejecting the current city.
+    return _POSTFIX.sub("，", _mask_choices(text, set(), [], []))
+
+
+def _mentioned_themes(clause):
+    found = {k for k, words in _THEME_WORDS.items() if any(w in clause for w in words)}
+    if _LANDSCAPE.search(clause):
+        found.add("自然")
+    return found
+
+
+_GROUP = re.compile(NUMBER + r"\s*[个位名]?\s*(?:大人|成人|小孩子?|孩子|儿童|小朋友|宝宝|老人|大(?=\s*[0-9一二两三四五六七八九十]+小)|小(?=$|[，。！？、\s]|去|出发|玩|预算))")
+
+
+def _preferences(text, notes):
+    limitations = []
+    blocked = set()
+
+    def decline(match):
+        blocked.update(_mentioned_themes(match["objects"]))
+        if match["ambiguous"] or match["question"]:
+            notes.append(f"「{match[0]}」的偏好不明确，请确认旅行兴趣。")
+        else:
+            limitations.append(f"「{match[0]}」")
+        return "，"
+
+    text = _POSTFIX.sub(decline, _mask_choices(text, blocked, notes, limitations))
+    for limit in re.finditer(rf"{_ACTIVITY}(?:不要|别|不能)太(?:久|长|累|远|多)", text):
+        limitations.append(f"「{limit[0]}」")
+    # A negated verb is a single unit, so 不想 and 不喜欢 never open positive spans.
+    markers = list(_SCOPE.finditer(text))
+    positive = [text[:markers[0].start()] if markers else text]
+    for i, marker in enumerate(markers):
+        end = markers[i+1].start() if i+1 < len(markers) else len(text)
+        clause = text[marker.end():end]
+        statement = marker[0] + clause
+        if marker.lastgroup != "reset":
+            found = _mentioned_themes(clause)
+            if found or re.search("辣|忌口|徒步|台阶|爬坡", clause):
+                blocked.update(found)
+                if marker.lastgroup == "unsure":
+                    notes.append(f"「{statement.strip()}」的偏好不明确，请确认旅行兴趣。")
+                else:
+                    limitations.append(f"「{statement.strip()}」")
+        else:
+            positive.append(statement)
+    if limitations:
+        notes.append("尚未自动应用" + "、".join(dict.fromkeys(limitations)) + "，请核对行程。")
+    return "，".join(positive), blocked
+
+
+def _next_date(month, day, today):
+    for year in range(today.year, min(today.year+9, 10000)):
+        try:
+            start = date(year, month, day)
+        except ValueError:  # February 29 can require crossing a century boundary.
+            continue
+        if start >= today:
+            return start.isoformat()
+    return None
+
+
+def _group_size(text):
+    matches = _GROUP.findall(text)
+    return sum(int(n) if n.isdigit() else NUMBERS[n] for n in matches) if matches else None
+
+
 def extract(text, current):
     values = {}
+    notes = []
     today = travel_today()
     weekday = WEEKDAY.search(text)
     clean = WEEKDAY.sub("，",text)
-    destination = explicit_destination(text)
-    if duration := DURATION.search(clean):
+    location_text = without_declined_activities(clean)
+    destination = explicit_destination(location_text)
+    # In “5月1日游古城”, “1日游” belongs to the date, not a day count.
+    undated = re.sub(r"\d{1,2}月\d{1,2}[日号]", lambda m: " " * len(m[0]), clean)
+    if duration := DURATION.search(undated):
         # Support terse inputs such as 成都3天2人预算3千.
-        if not destination and not NEGATED_VISIT.search(clean):
-            destination = re.fullmatch(r"\s*(?:目的地[:：]?\s*)?([\u3400-\u9fffA-Za-zÀ-ž· ]{2,24}?)(?:玩|游玩)?\s*",clean[:duration.start()])
+        if not destination and not NEGATED_VISIT.search(location_text):
+            prefix = without_declined_activities(clean[:duration.start()])
+            destination = re.fullmatch(r"\s*(?:目的地[:：]?\s*)?([\u3400-\u9fffA-Za-zÀ-ž· ]{2,24}?)(?:玩|游玩)?\s*",prefix)
             if destination and re.search("人|口|预算|假期|旅游|旅行|计划|安排|出发|想|打算", destination[1]):
                 destination = None
     if destination:
@@ -139,6 +284,13 @@ def extract(text, current):
             v *= 7
         if 1 <= v <= limit:
             values[key] = v
+    group = _group_size(clean)
+    if group is not None and not people:
+        if 1 <= group <= 12:
+            values["travelers"] = group
+        else:
+            values.pop("travelers", None)
+            notes.append("同行人数需要在 1 到 12 人之间，请核对。")
     if weekday:
         if weekday[2]=="末":
             values.setdefault("days", 2)
@@ -149,6 +301,15 @@ def extract(text, current):
             values["start"] = date(*map(int, dates.groups())).isoformat()
         except ValueError:
             values.pop("start", None)
+            notes.append("出发日期无效，请核对年月日。")
+    inferred_date = re.search(r"(?<![0-9年])(\d{1,2})月(\d{1,2})(?:日|号)", text) if not dates else None
+    if inferred_date:
+        start = _next_date(*map(int, inferred_date.groups()), today)
+        if start:
+            values["start"] = start
+        else:
+            values.pop("start", None)
+            notes.append("没有这个月日组合，请重新选择出发日期。")
     for amount in AMOUNT.finditer(text):
         scope = amount["scope"]
         if re.match(r"\s*(?:个?人|位|天|日|晚|周|个?月|个?城市|间|站)", text[amount.end():]):
@@ -185,30 +346,31 @@ def extract(text, current):
             values["departure"]=mode
         else:
             values["arrival"]=mode
-    synonyms = {"自然": ("自然", "风景", "山水", "看山", "看水", "爬山", "看海", "海风", "海景", "海边", "户外", "雪山", "瀑布", "峡谷", "草原", "冰川"),
-                "文化": ("文化", "人文", "艺术", "历史", "博物馆", "古迹", "古城", "古镇", "非遗", "民俗", "风土人情"),
-                "美食": ("美食", "小吃", "吃"), "摄影": ("摄影", "拍照")}
-    values["themes"] = [theme for theme, words in synonyms.items() if any(word in text for word in words)]
-    interest = re.search("雪山|湖泊?|洱海|瀑布|草原|冰川|峡谷", text)
-    if interest and not re.match("湖北|湖南|湖州", text[interest.start():]):
+    positive, blocked = _preferences(text, notes)
+    values["themes"] = [theme for theme, words in _THEME_WORDS.items() if any(word in positive for word in words)]
+    interest = _LANDSCAPE.search(positive)
+    if interest:
         values["landscape"] = "湖泊" if interest[0] in ("湖", "洱海") else interest[0]
         if "自然" not in values["themes"]:
             values["themes"].append("自然")
-    if re.search("少走路|慢游|轻松|不赶", text):
+    if re.search("少走路|慢游|轻松", positive) or "不赶" in text:
         values.update(pace="慢游", walk_limit=3)
-    elif re.search("充实|多逛|紧凑", text):
+    elif re.search("充实|多逛|紧凑", positive):
         values["pace"] = "充实"
     candidate, mode = model_object(
         f"提取旅行条件。键只可用 destination（城市名）,start（明确日期 ISO）,days（1至{MAX_DAYS}，半个月为15天）,travelers（1至12）,budget（全团人民币整数）,themes（自然、文化、美食、摄影）,pace（慢游、适中、充实，紧凑对应充实）,walk_limit（公里）。只提取用户给出的信息，不确定则省略。",
         {"text": text, "current_destination": current, "today":today.isoformat()},
     )
     relative = re.search("前天|昨天|今天|明天|后天", text)
-    if relative and not dates and not weekday:
+    if relative and not dates and not weekday and not inferred_date:
         offset = ["前天","昨天","今天","明天","后天"].index(relative[0])-2
         values["start"] = (today + timedelta(days=offset)).isoformat()
     if candidate:
+        rules = values.copy()
         limits = {"days": MAX_DAYS, "travelers": 12, "budget": 1000000, "walk_limit": 40}
         for key, maximum in limits.items():
+            if key == "travelers" and group is not None:
+                continue
             value = candidate.get(key)
             allowed_type = (int, float) if key == "walk_limit" else (int,)
             if type(value) in allowed_type and (0 if key == "walk_limit" else 1) <= value <= maximum:
@@ -218,16 +380,20 @@ def extract(text, current):
             if isinstance(value, str) and (2 <= len(value.strip()) <= 100 if key == "destination" else value in ("慢游", "适中", "充实")):
                 values[key] = value.strip()
         if isinstance(candidate.get("themes"), list):
-            themes = [theme for theme in THEMES if theme in candidate["themes"]]
+            themes = [theme for theme in THEMES if theme in candidate["themes"] and theme not in blocked]
             if themes:
-                values["themes"] = themes
-        if isinstance(candidate.get("start"), str):
+                values["themes"] = list(dict.fromkeys(values["themes"] + themes))
+        if not inferred_date and not dates and isinstance(candidate.get("start"), str):
             try:
                 values.setdefault("start",date.fromisoformat(candidate["start"]).isoformat())
             except ValueError:
                 pass
-    return {"fields": values, "confirm": [k for k in ("destination", "start", "days", "travelers", "budget") if k not in values],
-            "confirm_dates": "周末" in text or "start" not in values, "mode": mode}
+        if values == rules:
+            mode = "本地规则"
+    elif mode == "模型辅助":
+        mode = "本地规则"
+    return {"fields": values, "notes": list(dict.fromkeys(notes)), "confirm": [k for k in ("destination", "start", "days", "travelers", "budget") if k not in values],
+            "confirm_dates": bool(inferred_date) or "周末" in text or "start" not in values, "mode": mode}
 
 
 def interpret_revision(text):

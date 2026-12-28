@@ -63,6 +63,9 @@ def profile(place, city, landmark, role, park, weights, *, has_parts=False):
         candidates.append((1, "以所在省份命名的综合博物馆"))
     if local and name in {local+suffix for suffix in ("博物馆", "市博物馆", "博物院", "市博物院")}:
         candidates.append((.96, "以目的地命名的综合博物馆"))
+    if (role == "main" and local and name.startswith(local)
+            and re.fullmatch(r"市?中国[\u4e00-\u9fff]{1,8}(?:博物馆|博物院)",name[len(local):])):
+        candidates.append((.92, "以目的地和专门主题命名的博物馆"))
     scenic = re.search("风景名胜区$|风景区$|国家公园$|国家森林公园$|国家级自然保护区$|世界遗产$|national park$", name)
     if scenic and role not in ("view","child","alias"):
         candidates.append((.82 if name.endswith("风景区") else .92, "具名风景区或保护地"))
@@ -78,6 +81,15 @@ def profile(place, city, landmark, role, park, weights, *, has_parts=False):
     if local_km is not None and local_km<=3 and (heritage or landscape) and not park:
         strength = .72 if name.endswith(("大桥","吊桥")) else .88
         candidates.append((strength, "镇村附近的自然或人文景观"))
+    # Use verified provider metadata as a bounded alternative, never as a second vote.
+    if role in ("main", "independent") and city.get("country_code") == "CN":
+        tag = getattr(place, "keytag", None) or ""
+        rating = getattr(place, "rating", None)
+        grade = re.search(r"(?<![0-9A])([345])A(?:级|景区|$|[ ·,，])", tag.upper())
+        if grade:
+            candidates.append(({"3":.72,"4":.84,"5":.96}[grade[1]], "高德标签 "+grade[1]+"A"))
+        if type(rating) in (int,float) and 4 < rating <= 5:
+            candidates.append((.5 + (rating-4)*.2, f"高德评分 {rating:g}，评价数量未知"))
     if matched:
         candidates.append((1, "有地图位置的当地地标"))
     if has_parts and role == "main":

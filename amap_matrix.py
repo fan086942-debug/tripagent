@@ -43,7 +43,9 @@ def _query(start_points, end):
             i, seconds = int(row["origin_id"]), int(row["duration"])
             if (1 <= i <= len(start_points) and seconds > 0
                     and str(row.get("code","0")) == "0" and not row.get("info")):
-                valid[start_points[i-1],end] = ceil(seconds/60)
+                meters = str(row.get("distance", ""))
+                km = int(meters)/1000 if meters.isascii() and meters.isdigit() and len(meters)<=8 and int(meters)>0 else None
+                valid[start_points[i-1],end] = (ceil(seconds/60), km)
         except (KeyError, TypeError, ValueError, OverflowError):
             continue
     return valid
@@ -105,5 +107,15 @@ def driving(points, remaining=None, *, partial=False):
             times.update(valid)
             break
         times.update(valid)
-    return service.DrivingTimes({(i,j):times[start,end] for i,start in positions.items()
-                                 for j,end in positions.items() if start != end and (start,end) in times})
+    result = service.DrivingTimes()
+    result.distances = {}
+    for i, start in positions.items():
+        for j, end in positions.items():
+            if start == end or (start,end) not in times:
+                continue
+            value = times[start,end]
+            minutes, km = value if isinstance(value, tuple) else (value,None)
+            result[i,j] = minutes
+            if km is not None:
+                result.distances[i,j] = km
+    return result

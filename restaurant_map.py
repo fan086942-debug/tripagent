@@ -7,6 +7,7 @@ from boundaries import within_area
 import amap_service
 from lodging_map import _km, _location
 from map_cache import hourly_cache
+from map_details import map_fields
 from map_search import _features, _lock
 from places import fetch_json
 
@@ -16,7 +17,7 @@ _GENERIC = {"餐厅", "餐馆", "饭馆", "饭店", "小吃", "快餐", "食堂"
 _next_request = 0.0
 
 
-@hourly_cache(96)
+@hourly_cache(96, fallback=tuple)
 def _search(lat, lon):
     global _next_request
     params = dict(lat=lat, lon=lon, radius=8, limit=50,
@@ -51,10 +52,11 @@ def restaurants(city: dict, anchors: list[dict]) -> list[dict]:
         if point and _km(origin,point) <= 150 and within_area(city,*point):
             points.append(point)
     def central(group):
-        return max(group,key=lambda p:sum(_km(p,q) <= 3 for q in group))
+        # Lunch usually has 15 minutes, about 740 metres after the detour allowance.
+        return max(group, key=lambda p:sum(max(0, 1-_km(p,q)/1.2) for q in group))
     first = central(points) if points else origin
     centers = [first]
-    outside = [p for p in points+[origin] if _km(first,p) > 5]
+    outside = [p for p in points if _km(first,p) > 1.2]
     if outside:
         centers.append(central(outside))
 
@@ -66,13 +68,18 @@ def restaurants(city: dict, anchors: list[dict]) -> list[dict]:
                 with _lock:
                     rows = _search(*center)
         except (OSError, ValueError, KeyError, AttributeError, HTTPException, TypeError):
-            break
+            continue
         for row in rows:
             point = _location(row)
             if not point or _km(center,point)>8 or row["name"].casefold() in _GENERIC:
                 continue
             if not within_area(city,*point,country=row["country_code"],province=row["province"]):
                 continue
-            result.setdefault(row["id"], {field:row[field] for field in
-                              ("name","latitude","longitude","source","source_url","kind","opening_hours")})
+            evidence = map_fields(row)
+            listing = {field:row.get(field) for field in
+                       ("name","latitude","longitude","source","source_url","kind","opening_hours")}
+            listing.update(evidence)
+            if evidence.get("opening_note"):
+                listing["opening_hours"] = evidence["opening_note"]
+            result.setdefault(row["id"], listing)
     return sorted(result.values(),key=lambda row:min(_km(_location(row),p) for p in points or [origin]))

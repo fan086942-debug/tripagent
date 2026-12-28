@@ -82,15 +82,15 @@ onUnmounted(() => {
 
 <style scoped>
 .auth { min-height:100svh; display:grid; place-items:center; padding:1.25rem }
-.scenic { background:linear-gradient(#f8f6f046,#24494355),url('/coast.webp') center/cover }
+.scenic { background:linear-gradient(#f8f6f046,#24494355),url('/palace-snow.webp') center/cover }
 form { width:min(100%,24rem); padding:clamp(1.5rem,5vw,2.5rem); background:var(--paper); border-radius:1.25rem; box-shadow:0 1rem 4rem #142b2933 }
 strong, h1 { font:700 1.55rem/1.3 var(--serif); color:var(--teal) }
 strong { display:flex; align-items:center; gap:.5rem }
 strong svg { color:var(--accent) }
 h1 { margin:1.75rem 0 1.25rem }
 label { display:block; margin-bottom:1rem }
-input { display:block; width:100%; margin-top:.35rem; padding:.6rem .8rem; border:1px solid var(--line); background:white; border-radius:.6rem }
-form button { width:100%; margin-top:.5rem; padding:.75rem; color:white; background:var(--teal); border-radius:.6rem }
+input { display:block; width:100%; margin-top:.35rem; padding:.6rem .8rem; border:1px solid var(--line); background:var(--panel); border-radius:.6rem }
+form button { width:100%; margin-top:.5rem; padding:.75rem; color:white; background:#c6501a; border-radius:.6rem }
 form button:disabled { opacity:.45; cursor:not-allowed }
 [role=alert] { color:var(--accent) }
 .logout-alert { text-align:center }

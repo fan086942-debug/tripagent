@@ -93,6 +93,20 @@ def _coastal_origin(lat, lon, province):
     return province if any((-dx,-dy) in directions for dx,dy in directions) else ""
 
 
+def coastal_center(city):
+    """Only corroborate a CN geocoder origin, never a candidate or secondary anchor."""
+    if city.get("country_code") != "CN":
+        return ""
+    lat, lon = city.get("latitude"), city.get("longitude")
+    label = city.get("province")
+    if not isinstance(label, str) or not isinstance(lat, (float,int)) or not isinstance(lon, (float,int)):
+        return ""
+    label = label.removesuffix("省").removesuffix("市")
+    if not label or country_at(lat, lon) or province_at(lat, lon) not in ("", label):
+        return ""
+    return _coastal_origin(lat, lon, label)
+
+
 def within_area(city, lat, lon, *, country="", province=""):
     """Reject uncertain coordinates and conflicting online administrative labels."""
     origin = city["latitude"], city["longitude"]
@@ -103,8 +117,7 @@ def within_area(city, lat, lon, *, country="", province=""):
         return True
     area = province_at(*origin)
     if not area and city.get("country_code") == "CN":
-        label = (city.get("province") or "").removesuffix("省").removesuffix("市")
-        area = _coastal_origin(*origin, label)
+        area = coastal_center(city)
     if not area or province_at(lat, lon) != area:
         return False
     for label in (city.get("province"), province):
